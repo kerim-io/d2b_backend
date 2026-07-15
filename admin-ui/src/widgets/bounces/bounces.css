@@ -1,0 +1,71 @@
+.bounce-flags {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.bounce-filter {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.bounce-filter .btn {
+  text-transform: capitalize;
+}
+
+/* Editor drawer */
+.bounce-editor {
+  display: flex;
+  flex-direction: column;
+}
+
+.bounce-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.bounce-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin: 8px 0 4px;
+}
+
+.bounce-section {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.bounce-section-title {
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 10px;
+}
+
+.bounce-people {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bounce-people li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bounce-danger {
+  margin-top: 24px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--radius);
+}

@@ -88,12 +88,22 @@ async def run_migrations():
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_one_active_per_user ON check_ins(user_id) WHERE is_active = true",
         # Follows table - close friend feature
         "ALTER TABLE follows ADD COLUMN IF NOT EXISTS is_close_friend BOOLEAN DEFAULT FALSE",
+        # Follows table - close friend requests + live location sharing
+        """DO $$ BEGIN
+               CREATE TYPE close_friend_status AS ENUM ('none', 'pending', 'accepted');
+           EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
+        "ALTER TABLE follows ADD COLUMN IF NOT EXISTS close_friend_status close_friend_status NOT NULL DEFAULT 'none'",
+        "ALTER TABLE follows ADD COLUMN IF NOT EXISTS close_friend_requester_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        "ALTER TABLE follows ADD COLUMN IF NOT EXISTS is_sharing_location BOOLEAN NOT NULL DEFAULT FALSE",
         # Performance indexes for high-traffic queries
         "CREATE INDEX IF NOT EXISTS idx_follows_follower_following ON follows(follower_id, following_id)",
         "CREATE INDEX IF NOT EXISTS idx_device_tokens_user_active ON device_tokens(user_id, is_active) WHERE is_active = true",
         # Admin dashboard
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE",
         "CREATE INDEX IF NOT EXISTS idx_users_is_admin ON users(is_admin) WHERE is_admin = TRUE",
+        # Bounce creator message + invite status (model fields missing from older DBs)
+        "ALTER TABLE bounces ADD COLUMN IF NOT EXISTS message VARCHAR(500)",
+        "ALTER TABLE bounce_invites ADD COLUMN IF NOT EXISTS status VARCHAR(50) NOT NULL DEFAULT 'pending'",
         # Bounce share link
         "ALTER TABLE bounces ADD COLUMN IF NOT EXISTS share_token VARCHAR(64) UNIQUE",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_bounces_share_token ON bounces(share_token)",

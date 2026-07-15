@@ -1,5 +1,6 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from typing import List, Dict
+from datetime import datetime, timezone
 import asyncio
 import json
 import logging
@@ -13,6 +14,7 @@ REDIS_CHANNEL_BROADCAST = "ws:broadcast"
 REDIS_CHANNEL_USER = "ws:user:{user_id}"
 REDIS_CHANNEL_BOUNCE = "ws:bounce:{bounce_id}"
 REDIS_CHANNEL_VENUE_FEED = "ws:venue_feed:{place_id}"
+REDIS_CHANNEL_ADMIN = "ws:admin"
 
 
 class ConnectionManager:
@@ -22,6 +24,7 @@ class ConnectionManager:
         self.active_connections: Dict[int, List[WebSocket]] = {}
         self.bounce_connections: Dict[int, List[WebSocket]] = {}  # bounce_id -> guest websockets
         self.venue_feed_connections: Dict[str, List[WebSocket]] = {}  # place_id -> websockets
+        self.admin_connections: List[WebSocket] = []  # admin panel realtime websockets
         self._subscriber_task: asyncio.Task | None = None
         self._pubsub = None  # Redis pubsub instance for dynamic subscriptions
 
@@ -214,6 +217,41 @@ class ConnectionManager:
             logger.warning(f"Redis send_to_venue_feed failed, falling back to local: {e}")
             await self._send_to_venue_feed_local(place_id, message)
 
+    # ---- admin panel ----
+
+    async def connect_admin(self, websocket: WebSocket):
+        """Accept and track an admin panel WebSocket.
+
+        The admin channel is statically subscribed in the subscriber loop
+        (like the broadcast channel), so no per-connection Redis subscribe."""
+        await websocket.accept()
+        self.admin_connections.append(websocket)
+
+    def disconnect_admin(self, websocket: WebSocket):
+        """Remove an admin panel WebSocket from tracking"""
+        if websocket in self.admin_connections:
+            self.admin_connections.remove(websocket)
+
+    async def _send_to_admins_local(self, message: dict):
+        """Send to all local admin connections"""
+        dead_connections = []
+        for connection in self.admin_connections:
+            try:
+                await connection.send_json(message)
+            except Exception:
+                dead_connections.append(connection)
+        for connection in dead_connections:
+            self.disconnect_admin(connection)
+
+    async def send_to_admins(self, message: dict):
+        """Send to all admin WebSockets across all instances via Redis"""
+        try:
+            redis = await get_redis()
+            await redis.publish(REDIS_CHANNEL_ADMIN, json.dumps(message))
+        except Exception as e:
+            logger.warning(f"Redis send_to_admins failed, falling back to local: {e}")
+            await self._send_to_admins_local(message)
+
     async def start_subscriber(self):
         """Start Redis subscriber for cross-instance messages"""
         if self._subscriber_task is not None:
@@ -230,6 +268,7 @@ class ConnectionManager:
                 self._pubsub = pubsub  # Store for dynamic subscriptions
 
                 await pubsub.subscribe(REDIS_CHANNEL_BROADCAST)
+                await pubsub.subscribe(REDIS_CHANNEL_ADMIN)
                 # Subscribe to user-specific channels for connected users
                 for user_id in self.active_connections.keys():
                     await pubsub.subscribe(REDIS_CHANNEL_USER.format(user_id=user_id))
@@ -255,6 +294,8 @@ class ConnectionManager:
 
                         if channel == REDIS_CHANNEL_BROADCAST:
                             await self._send_local(data)
+                        elif channel == REDIS_CHANNEL_ADMIN:
+                            await self._send_to_admins_local(data)
                         elif channel.startswith("ws:user:"):
                             user_id = int(channel.split(":")[-1])
                             await self._send_local(data, user_id)
@@ -274,6 +315,83 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
+
+
+def publish_admin_event(event_type: str, data: dict) -> None:
+    """Fire-and-forget push of an event to all connected admin panels.
+
+    Builds the canonical admin WS envelope
+    ``{"type": event_type, "ts": <utc isoformat>, "data": data}`` and schedules
+    delivery without awaiting. Safe to call from any endpoint on a hot path:
+    it never raises and never blocks (Redis publish happens in a background
+    task). Publishes unconditionally so every instance's admins get the event.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # No running event loop (e.g. called from a sync context) — drop.
+        return
+
+    message = {
+        "type": event_type,
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "data": data,
+    }
+    task = loop.create_task(manager.send_to_admins(message))
+    # Retrieve any exception so it doesn't surface as "never retrieved".
+    task.add_done_callback(lambda t: t.exception())
+
+
+@router.websocket("/ws/admin")
+async def admin_websocket(websocket: WebSocket):
+    """WebSocket for the admin panel realtime feed.
+
+    Auth: the ``admin_token`` cookie (same session as the admin pages).
+    Closes 4401 for a missing/invalid token or inactive user, 4403 for a
+    valid non-admin. On success pushes location/checkin/entity events and
+    answers ping/pong.
+    """
+    from api.dependencies import resolve_admin_from_token
+    from db.database import create_async_session
+
+    admin_token = websocket.cookies.get("admin_token")
+
+    async with create_async_session() as db:
+        user = await resolve_admin_from_token(admin_token, db)
+
+    if user is None:
+        await websocket.close(code=4401, reason="Not authenticated")
+        return
+    if not user.is_admin:
+        await websocket.close(code=4403, reason="Admin access required")
+        return
+
+    admin_id = user.id
+    await manager.connect_admin(websocket)
+    logger.debug(f"Admin WebSocket connected: user {admin_id}")
+
+    try:
+        await websocket.send_json({"type": "connected"})
+
+        while True:
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+
+            if event.get("type") == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        logger.debug(f"Admin WebSocket disconnected: user {admin_id}")
+    except Exception as e:
+        logger.error(f"Admin WebSocket error for user {admin_id}: {e}")
+    finally:
+        manager.disconnect_admin(websocket)
 
 
 @router.websocket("/ws/notifications")

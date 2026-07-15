@@ -20,17 +20,25 @@ export interface UiState {
    *  triggers a pan feedback loop. */
   focusNonce: number;
   overlay: Overlay | null;
+  /** Set by overlay content with unsaved state. requestCloseOverlay() consults
+   *  it: return true to allow closing, false to veto (the guard itself shows
+   *  its discard UI). Cleared on every overlay close/open. */
+  closeGuard: (() => boolean) | null;
 
   select(id: number | null, opts?: { focus?: boolean; inspect?: boolean }): void;
   openOverlay(o: Overlay): void;
   closeOverlay(): void;
+  setCloseGuard(guard: (() => boolean) | null): void;
+  /** Close via the guard — Esc/outside-click/× must use this, not closeOverlay. */
+  requestCloseOverlay(): void;
 }
 
 export const useUiStore = create<UiState>()(
-  subscribeWithSelector((set) => ({
+  subscribeWithSelector((set, get) => ({
     selectedUserId: null,
     focusNonce: 0,
     overlay: null,
+    closeGuard: null,
 
     select: (id, opts) =>
       set((s) => ({
@@ -44,7 +52,13 @@ export const useUiStore = create<UiState>()(
               : s.overlay,
       })),
 
-    openOverlay: (o) => set({ overlay: o }),
-    closeOverlay: () => set({ overlay: null }),
+    openOverlay: (o) => set({ overlay: o, closeGuard: null }),
+    closeOverlay: () => set({ overlay: null, closeGuard: null }),
+    setCloseGuard: (guard) => set({ closeGuard: guard }),
+    requestCloseOverlay: () => {
+      const { closeGuard } = get();
+      if (closeGuard && !closeGuard()) return;
+      set({ overlay: null, closeGuard: null });
+    },
   })),
 );

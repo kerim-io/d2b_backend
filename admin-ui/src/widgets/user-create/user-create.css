@@ -1,0 +1,71 @@
+/* User create drawer content. */
+.uc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.uc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+
+.uc-grid input,
+.uc-body textarea {
+  width: 100%;
+}
+
+.uc-body textarea {
+  resize: vertical;
+}
+
+.uc-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.uc-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.uc-check input {
+  width: auto;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.uc-error {
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  margin-bottom: 4px;
+}
+
+/* Inline discard guard bar (shown in the drawer footer). */
+.ui-discard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  color: var(--recent);
+  font-size: var(--fs-sm);
+}
+
+.ui-discard-actions {
+  display: flex;
+  gap: var(--gap);
+}

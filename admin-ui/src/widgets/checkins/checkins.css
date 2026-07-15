@@ -1,0 +1,12 @@
+.checkins-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.checkins-toggle input {
+  cursor: pointer;
+}

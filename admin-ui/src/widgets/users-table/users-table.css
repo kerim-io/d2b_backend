@@ -1,0 +1,93 @@
+/* Users table widget — fills the full-height section, scrolls internally. */
+.users-table-widget {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.users-table-widget .toolbar {
+  flex: none;
+}
+
+.ut-search {
+  width: min(320px, 40%);
+  height: 32px;
+  background: var(--bg);
+}
+
+.ut-total {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-toolbar-right {
+  margin-left: auto;
+  display: flex;
+  gap: var(--gap);
+}
+
+.ut-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-dim {
+  color: var(--text-dim);
+}
+
+.ut-ig {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ut-verified {
+  color: var(--live);
+  font-weight: 700;
+  font-size: var(--fs-sm);
+}
+
+/* Compact flag badges */
+.ut-flags {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ut-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  line-height: 1.5;
+}
+
+.ut-badge.is-admin {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.ut-badge.is-private {
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 14%, transparent);
+  border-color: color-mix(in srgb, var(--info) 38%, transparent);
+}
+
+.ut-badge.is-post {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+  border-color: color-mix(in srgb, var(--live) 38%, transparent);
+}
+
+.ut-badge.is-inactive {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  border-color: color-mix(in srgb, var(--muted) 40%, transparent);
+}

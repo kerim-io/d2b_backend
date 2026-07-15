@@ -1,6 +1,7 @@
 // ============================================================================
 // FROZEN CONTRACT — shared UI primitive prop shapes. fe-shell owns the real
-// implementations (replacing the stub bodies below, keeping the props stable).
+// implementations below; exported names/props are stable (only optional props
+// may be added). PresenceDot remains the ONLY realtime subscriber.
 // ============================================================================
 
 import type { ReactNode } from 'react';
@@ -31,33 +32,113 @@ export interface DataTableProps<Row> {
 }
 
 export function DataTable<Row>(props: DataTableProps<Row>) {
+  const {
+    columns,
+    rows,
+    rowKey,
+    onRowClick,
+    selectedKey,
+    loading,
+    emptyText = 'Nothing here yet.',
+    page,
+    pages,
+    total,
+    onPageChange,
+  } = props;
+
+  const showSkeleton = loading && rows.length === 0;
+  const showEmpty = !loading && rows.length === 0;
+  const clickable = Boolean(onRowClick);
+
   return (
-    <table className="data-table">
-      <thead>
-        <tr>
-          {props.columns.map((c) => (
-            <th key={c.key} style={{ width: c.width, textAlign: c.align }}>
-              {c.header}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {props.rows.map((r) => (
-          <tr
-            key={props.rowKey(r)}
-            className={props.selectedKey === props.rowKey(r) ? 'is-selected' : undefined}
-            onClick={props.onRowClick ? () => props.onRowClick!(r) : undefined}
-          >
-            {props.columns.map((c) => (
-              <td key={c.key} style={{ textAlign: c.align }}>
-                {c.render(r)}
-              </td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="data-table-shell">
+      <div className="data-table-wrap" data-loading={loading ? '1' : undefined}>
+        <table className="data-table">
+          <thead>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.key} style={{ width: c.width, textAlign: c.align }}>
+                  {c.header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {showSkeleton &&
+              Array.from({ length: 8 }).map((_, i) => (
+                <tr key={`sk-${i}`} className="is-skeleton" aria-hidden>
+                  {columns.map((c) => (
+                    <td key={c.key} style={{ textAlign: c.align }}>
+                      <span className="skeleton-bar" />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+
+            {!showSkeleton &&
+              rows.map((r) => {
+                const key = rowKey(r);
+                return (
+                  <tr
+                    key={key}
+                    className={selectedKey === key ? 'is-selected' : undefined}
+                    data-clickable={clickable ? '1' : undefined}
+                    onClick={onRowClick ? () => onRowClick(r) : undefined}
+                    tabIndex={clickable ? 0 : undefined}
+                    onKeyDown={
+                      onRowClick
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onRowClick(r);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    {columns.map((c) => (
+                      <td key={c.key} style={{ textAlign: c.align }}>
+                        {c.render(r)}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+
+            {showEmpty && (
+              <tr className="is-empty">
+                <td colSpan={columns.length}>{emptyText}</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {pages !== undefined && page !== undefined && onPageChange && pages > 1 && (
+        <div className="data-table-pager">
+          <span className="pager-info">
+            Page {page} of {pages}
+            {total !== undefined ? ` · ${total.toLocaleString()} total` : ''}
+          </span>
+          <div className="pager-controls">
+            <button
+              className="btn btn-ghost"
+              disabled={page <= 1 || loading}
+              onClick={() => onPageChange(page - 1)}
+            >
+              ‹ Prev
+            </button>
+            <button
+              className="btn btn-ghost"
+              disabled={page >= pages || loading}
+              onClick={() => onPageChange(page + 1)}
+            >
+              Next ›
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -71,10 +152,10 @@ export interface DrawerProps {
 
 export function Drawer({ title, onClose, children, width = 440, footer }: DrawerProps) {
   return (
-    <aside className="drawer" style={{ width }}>
+    <aside className="drawer" style={{ width }} role="dialog" aria-modal="false">
       <header className="drawer-header">
         <h2>{title}</h2>
-        <button className="btn btn-ghost" onClick={onClose} aria-label="Close">
+        <button className="btn btn-ghost drawer-close" onClick={onClose} aria-label="Close">
           ×
         </button>
       </header>

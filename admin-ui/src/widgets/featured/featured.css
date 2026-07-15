@@ -1,0 +1,135 @@
+.featured-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--gap-lg);
+  height: 100%;
+  min-height: 0;
+}
+
+@media (max-width: 900px) {
+  .featured-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.featured-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+
+.featured-panel-title {
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 12px;
+}
+
+.featured-cities {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.featured-city-name {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.featured-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.featured-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+
+.featured-rank {
+  width: 52px;
+  text-align: center;
+}
+
+.featured-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.featured-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.featured-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* Add venue */
+.add-venue {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.add-venue-search {
+  width: 100%;
+}
+
+.add-venue-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.add-venue-row {
+  padding: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.add-venue-row[data-disabled='1'] {
+  opacity: 0.6;
+}
+
+.add-venue-name {
+  font-weight: 600;
+}
+
+.add-venue-address {
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+
+.add-venue-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.add-venue-city {
+  flex: 1;
+}

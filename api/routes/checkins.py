@@ -11,7 +11,7 @@ from db.models import CheckIn, CheckInHistory, User, Place, Bounce, Follow
 from api.dependencies import get_current_user
 from services.geofence import is_in_basel_area
 from services.places.service import get_place_with_photos
-from api.routes.websocket import manager
+from api.routes.websocket import manager, publish_admin_event
 from services.apns_service import NotificationPayload, NotificationType
 from services.cache import cache_get, cache_set, cache_delete
 from services.tasks import enqueue_notification, payload_to_dict
@@ -87,6 +87,7 @@ async def auto_checkout_if_needed(db: AsyncSession, user_id: int, user_lat: floa
 
     place_id = checkin.place_id
     venue_name = checkin.location_name
+    checkin_id = checkin.id
 
     # Auto-checkout: move to history
     await move_checkin_to_history(db, checkin)
@@ -106,6 +107,14 @@ async def auto_checkout_if_needed(db: AsyncSession, user_id: int, user_lat: floa
     }
     await manager.broadcast(checkout_event)
     await manager.send_to_venue_feed(place_id, checkout_event)
+
+    publish_admin_event("checkin", {
+        "user_id": user_id,
+        "checkin_id": checkin_id,
+        "active": False,
+        "venue_name": venue_name,
+        "place_id": place_id,
+    })
 
     logger.info(f"Auto-checkout user {user_id} from venue {place_id} (distance: {int(distance)}m)")
     return place_id
@@ -465,6 +474,16 @@ async def checkin_to_venue(
         profile_pic = None
     await manager.send_to_venue_feed(place_id, {**checkin_event, "profile_picture": profile_pic})
 
+    publish_admin_event("checkin", {
+        "user_id": current_user.id,
+        "checkin_id": checkin.id,
+        "active": True,
+        "venue_name": place.name,
+        "place_id": place_id,
+        "latitude": place.latitude,
+        "longitude": place.longitude,
+    })
+
     # Send notifications to users at the same venue who follow the current user
     expiry_time = datetime.now(timezone.utc) - timedelta(hours=CHECKIN_EXPIRY_HOURS)
 
@@ -678,6 +697,7 @@ async def checkout_from_venue(
     )
     place = place_result.scalar_one_or_none()
     venue_name = place.name if place else checkin.location_name
+    checkin_id = checkin.id
 
     # Move to history and delete from active check-ins
     await move_checkin_to_history(db, checkin)
@@ -739,6 +759,14 @@ async def checkout_from_venue(
     }
     await manager.broadcast(checkout_event)
     await manager.send_to_venue_feed(place_id, checkout_event)
+
+    publish_admin_event("checkin", {
+        "user_id": current_user.id,
+        "checkin_id": checkin_id,
+        "active": False,
+        "venue_name": venue_name,
+        "place_id": place_id,
+    })
 
     return {"message": "Successfully checked out"}
 

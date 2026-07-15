@@ -7,6 +7,7 @@ from .autocomplete import (
     sync_db_place_to_redis,
     get_indexed_place_count
 )
+from .text_search import google_text_search
 
 __all__ = [
     "PlacesService",
@@ -16,5 +17,6 @@ __all__ = [
     "global_autocomplete_search",
     "normalize_name",
     "sync_db_place_to_redis",
-    "get_indexed_place_count"
+    "get_indexed_place_count",
+    "google_text_search",
 ]

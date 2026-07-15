@@ -24,6 +24,7 @@ from services.instagram_2fa import start_ig_poller, stop_ig_poller
 from api.dependencies import limiter
 from api.routes import (
     admin,
+    admin_api,
     auth,
     bounce_share,
     bounces,
@@ -139,6 +140,12 @@ static_dir = Path("static")
 static_dir.mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
+# Admin SPA hashed assets (built by admin-ui; index.html served by admin.router).
+# Mounted before routers so it wins over the /admin/{path:path} SPA catch-all.
+admin_ui_assets = Path("static/admin-ui/assets")
+if admin_ui_assets.is_dir():
+    app.mount("/admin/assets", StaticFiles(directory=admin_ui_assets), name="admin-ui-assets")
+
 # Include routers
 app.include_router(auth.router)
 app.include_router(users.router)
@@ -148,6 +155,9 @@ app.include_router(geocoding.router)
 app.include_router(bounces.router)
 app.include_router(notifications.router)
 app.include_router(checkins.router)
+# admin_api must precede admin: the SPA catch-all in admin.router would
+# otherwise swallow /admin/api/* paths.
+app.include_router(admin_api.router)
 app.include_router(admin.router)
 app.include_router(bounce_share.router)
 app.include_router(venue_feed.router)

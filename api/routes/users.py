@@ -17,7 +17,7 @@ from db.database import get_async_session
 from db.models import User, Follow, FollowRequest, RefreshToken, DeviceToken, NotificationPreference, CheckIn
 from api.dependencies import get_current_user, limiter
 from core.config import settings
-from api.routes.websocket import manager as ws_manager
+from api.routes.websocket import manager as ws_manager, publish_admin_event
 from services.geofence import haversine_distance
 from services.cache import cache_get, cache_set, cache_delete
 from services.redis import get_redis
@@ -655,6 +655,13 @@ async def follow_user(
     db.add(follow)
     await db.commit()
 
+    publish_admin_event("entity", {
+        "entity": "follow",
+        "op": "create",
+        "id": follow.id,
+        "user_ids": [current_user.id, user_id],
+    })
+
     # Invalidate cache for both users' stats
     await cache_delete(f"user_stats:{user_id}")
     await cache_delete(f"user_stats:{current_user.id}")
@@ -727,8 +734,16 @@ async def unfollow_user(
             return {"status": "request_cancelled"}
         raise HTTPException(status_code=404, detail="Not following this user")
 
+    follow_id = follow.id
     await db.delete(follow)
     await db.commit()
+
+    publish_admin_event("entity", {
+        "entity": "follow",
+        "op": "delete",
+        "id": follow_id,
+        "user_ids": [current_user.id, user_id],
+    })
 
     # Invalidate cache for both users' stats
     await cache_delete(f"user_stats:{user_id}")
@@ -824,10 +839,20 @@ async def accept_follow_request(
             Follow.following_id == current_user.id
         )
     )
+    new_follow = None
     if not existing.scalar_one_or_none():
-        db.add(Follow(follower_id=requester_id, following_id=current_user.id))
+        new_follow = Follow(follower_id=requester_id, following_id=current_user.id)
+        db.add(new_follow)
     await db.delete(request)
     await db.commit()
+
+    if new_follow is not None:
+        publish_admin_event("entity", {
+            "entity": "follow",
+            "op": "create",
+            "id": new_follow.id,
+            "user_ids": [requester_id, current_user.id],
+        })
 
     await cache_delete(f"user_stats:{current_user.id}")
     await cache_delete(f"user_stats:{requester_id}")
@@ -1147,6 +1172,14 @@ async def update_location(
 
     await db.commit()
 
+    publish_admin_event("location", {
+        "user_id": current_user.id,
+        "latitude": location.latitude,
+        "longitude": location.longitude,
+        "status": "live",
+        "last_seen": current_user.last_location_update.isoformat(),
+    })
+
     # Auto-checkout from venue if user has moved far enough away
     await auto_checkout_if_needed(db, current_user.id, location.latitude, location.longitude)
 
@@ -1187,6 +1220,14 @@ async def heartbeat(
     current_user.last_location_lon = data.longitude
     current_user.last_location_update = datetime.now(timezone.utc)
     await db.commit()
+
+    publish_admin_event("location", {
+        "user_id": current_user.id,
+        "latitude": data.latitude,
+        "longitude": data.longitude,
+        "status": "live",
+        "last_seen": current_user.last_location_update.isoformat(),
+    })
 
     from services.venue_forecast import scan_geofence_arrivals
     scan_geofence_arrivals(current_user.id, data.latitude, data.longitude)

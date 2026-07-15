@@ -1,5 +1,15 @@
 # Multi-stage build for D2B FastAPI Backend
 
+# Stage 0: Admin SPA build
+FROM node:20-slim AS admin-ui-builder
+
+WORKDIR /build
+COPY admin-ui/package.json admin-ui/package-lock.json* ./admin-ui/
+RUN cd admin-ui && npm ci --no-audit --no-fund
+COPY admin-ui ./admin-ui
+# vite.config.ts outputs to ../static/admin-ui relative to admin-ui/
+RUN cd admin-ui && npm run build
+
 # Stage 1: Builder
 FROM python:3.11.2-slim AS builder
 
@@ -39,6 +49,9 @@ ENV PATH=/root/.local/bin:$PATH
 
 # Copy application code
 COPY . .
+
+# Copy the built admin SPA (gitignored locally, built in stage 0)
+COPY --from=admin-ui-builder /build/static/admin-ui ./static/admin-ui
 
 # Create necessary directories (will be populated at startup)
 RUN mkdir -p uploads/profile_pictures keys

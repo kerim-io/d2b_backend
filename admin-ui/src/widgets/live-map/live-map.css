@@ -1,0 +1,246 @@
+/* Live map widget — pins, status rings, toolbar chips, connection badge.
+   Consumes the shared tokens from styles/tokens.css. */
+
+.live-map {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.live-map-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+/* ---- Floating chrome ---- */
+
+.live-map-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  backdrop-filter: blur(6px);
+}
+
+.map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.map-chip:hover {
+  border-color: var(--accent);
+}
+
+.map-chip.is-off {
+  opacity: 0.45;
+}
+
+.map-chip .chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.map-chip.chip-live .chip-dot {
+  background: var(--live);
+}
+.map-chip.chip-recent .chip-dot {
+  background: var(--recent);
+}
+.map-chip.chip-stale .chip-dot {
+  background: var(--stale);
+}
+
+.map-chip .chip-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.map-conn-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  backdrop-filter: blur(6px);
+}
+
+.map-conn-badge .conn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.map-conn-badge.conn-open .conn-dot {
+  background: var(--live);
+}
+.map-conn-badge.conn-connecting .conn-dot,
+.map-conn-badge.conn-reconnecting .conn-dot {
+  background: var(--recent);
+}
+.map-conn-badge.conn-closed .conn-dot {
+  background: var(--danger);
+}
+
+/* ---- Pins ---- */
+
+.pin {
+  position: relative;
+  /* AdvancedMarker anchors the content's bottom-center at the coordinate;
+     label/venue are out of flow, so shifting down half the ring height
+     centers the ring on the point. */
+  transform: translateY(50%);
+  will-change: transform;
+}
+
+.pin-ring {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 2px solid var(--stale);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.pin-avatar {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+}
+
+.pin-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pin-fallback {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: uppercase;
+}
+
+.pin-label {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 3px;
+  max-width: 120px;
+  padding: 1px 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.pin-label:empty {
+  display: none;
+}
+
+.pin-venue {
+  position: absolute;
+  top: calc(100% + 20px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 130px;
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 16%, var(--bg));
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* Status rings */
+.pin-ring.ring-live {
+  border-color: var(--live);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--live) 55%, transparent);
+  animation: map-pin-pulse 2s infinite;
+}
+
+.pin-ring.ring-recent {
+  border-color: var(--recent);
+}
+
+.pin-ring.ring-stale {
+  border-color: var(--stale);
+}
+
+.pin-ring.ring-stale .pin-avatar {
+  filter: grayscale(1);
+  opacity: 0.75;
+}
+
+@keyframes map-pin-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--live) 50%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 10px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* Selection highlight — ring accent + lift (no pan; engine bumps zIndex). */
+.pin.is-selected .pin-ring {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 4px 14px rgba(0, 0, 0, 0.5);
+  animation: none;
+}
+
+.pin.is-selected {
+  z-index: 5;
+}
