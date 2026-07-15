@@ -15,3 +15,7 @@ uploads/
 keys/
 *.p8
 .DS_Store
+
+# admin SPA
+admin-ui/node_modules/
+static/admin-ui/

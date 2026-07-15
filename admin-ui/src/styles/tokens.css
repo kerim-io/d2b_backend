@@ -1,0 +1,39 @@
+/* Design tokens — dark, dense, data-heavy internal tool. */
+:root {
+  /* Surfaces */
+  --bg: #0b0e14;
+  --surface: #131722;
+  --surface-2: #1a2030;
+  --border: #232a3b;
+
+  /* Text */
+  --text: #e5e9f0;
+  --text-dim: #9aa4b8;
+  --muted: #5c6675;
+
+  /* Accent + status */
+  --accent: #6366f1;
+  --accent-hover: #797cf5;
+  --live: #22c55e;
+  --recent: #f59e0b;
+  --stale: #6b7280;
+  --danger: #ef4444;
+  --info: #38bdf8;
+
+  /* Type */
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --fs-base: 13px;
+  --fs-sm: 12px;
+  --fs-lg: 15px;
+
+  /* Spacing / radius */
+  --gap: 8px;
+  --gap-lg: 16px;
+  --radius: 8px;
+  --radius-sm: 5px;
+
+  /* Chrome dimensions */
+  --nav-rail-w: 190px;
+  --top-bar-h: 48px;
+}
