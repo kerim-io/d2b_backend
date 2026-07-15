@@ -614,6 +614,9 @@ async def broadcast_location_to_close_friends(
     # Auto-checkout from venue if user has moved far enough away
     await auto_checkout_if_needed(db, current_user.id, location.latitude, location.longitude)
 
+    from services.venue_forecast import scan_geofence_arrivals
+    scan_geofence_arrivals(current_user.id, location.latitude, location.longitude)
+
     # Find all close friends we're sharing location with
     result = await db.execute(
         select(Follow).where(

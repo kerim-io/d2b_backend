@@ -102,6 +102,12 @@ async def run_migrations():
         "CREATE INDEX IF NOT EXISTS idx_venue_feed_place_id_desc ON venue_feed_messages(place_id, id DESC)",
         "ALTER TABLE venue_feed_messages ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN DEFAULT FALSE NOT NULL",
         "ALTER TABLE venue_feed_messages ADD COLUMN IF NOT EXISTS moderation_reason VARCHAR(500)",
+        # Instagram ownership verification: handles can only be set via the verify flow,
+        # so any unverified handle is a legacy claim and gets cleared (0 rows after first run)
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS instagram_verified BOOLEAN NOT NULL DEFAULT FALSE",
+        """UPDATE users SET instagram_handle = NULL, instagram_profile_pic = NULL
+           WHERE instagram_verified IS NOT TRUE
+             AND (instagram_handle IS NOT NULL OR instagram_profile_pic IS NOT NULL)""",
     ]
 
     engine = get_engine()

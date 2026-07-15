@@ -1,14 +1,14 @@
 #!/bin/bash
 
 # ============================================================
-# BITBASEL RAILWAY DEPLOYMENT - RUN THIS SCRIPT
+# D2B RAILWAY DEPLOYMENT - RUN THIS SCRIPT
 # ============================================================
 
 set -e
 
 clear
 echo "============================================================"
-echo "🚀 BitBasel Backend - Railway Deployment"
+echo "🚀 D2B Backend - Railway Deployment"
 echo "============================================================"
 echo ""
 echo "This script will deploy your backend to Railway."

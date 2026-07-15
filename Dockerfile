@@ -1,4 +1,4 @@
-# Multi-stage build for BitBasel FastAPI Backend
+# Multi-stage build for D2B FastAPI Backend
 
 # Stage 1: Builder
 FROM python:3.11.2-slim AS builder

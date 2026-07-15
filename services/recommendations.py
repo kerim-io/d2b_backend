@@ -1,30 +1,54 @@
 """Place recommendation engine.
 
-Pipeline (rebuilt in-memory every ~10 min, numpy only):
+Pipeline (rebuilt in-memory every ~10 min, numpy only; each EM component is
+flag-guarded and falls back to its pre-EM counterpart on thin data or error):
 
 1. INTERACTION MATRIX — user × venue implicit feedback. Strong signal:
-   check-ins (recency-decayed) and attended bounces. Weak signals, weighted
-   lower: venue feed posts, and logged place/feed views (user_place_events).
+   check-ins (recency-decayed) and attended bounces. Weak signals — venue
+   feed posts and logged place/feed views (user_place_events) — carry weights
+   learned by semi-supervised Dawid–Skene EM (services.em.signal_weights):
+   strong signals clamp a latent "genuinely likes this venue" label and each
+   weak signal is weighted by its log-likelihood ratio for that label,
+   calibrated so check-ins keep weight W_CHECKIN. The hand-set W_* constants
+   are the fallback.
 
-2. COLLABORATIVE FILTERING — implicit-feedback ALS matrix factorization
-   (Hu–Koren–Volinsky) over that matrix. User/venue latent factors capture
-   "people like you go here" without hand-built co-visitation heuristics.
+2. LOCATION MODES — each user's check-in coordinates are fit with a
+   BIC-selected weighted spherical Gaussian mixture (services.em.location_gmm);
+   the highest-share mode becomes the user's origin for training and serving,
+   so a commuter anchors to a city rather than the midpoint between two.
+   The old recency-weighted mean is the fallback.
 
-3. GRAPH EMBEDDINGS — the social graph (follows weighted by tie strength:
+3. COLLABORATIVE FILTERING — exposure-aware matrix factorization (ExpoMF,
+   services.em.expomf) over the interaction matrix: a latent Bernoulli
+   exposure variable, with prior built from venue popularity sharpened by
+   distance to the user's primary mode, downweights zeros the user likely
+   never saw — an unvisited faraway venue reads "unseen", not "disliked".
+   EM alternates exposure posteriors with HKV-style weighted ridge solves;
+   plain implicit-feedback ALS (Hu–Koren–Volinsky) is the fallback.
+
+4. GRAPH EMBEDDINGS — the social graph (follows weighted by tie strength:
    mutual > one-way, close friends strongest; plus co-attendance edges) is
    embedded NetMF-style: skip-gram node2vec is implicit factorization of the
    random-walk PMI matrix (Qiu et al., WSDM'18), so we factorize that matrix
    directly with SVD. Venues get embeddings by bipartite projection of their
    visitors — the network effect becomes a dense feature, not a one-hop rule.
 
-4. LEARNED RANKER — a pointwise logistic ranker fuses MF score, graph
+5. LEARNED RANKER — a pointwise logistic ranker fuses MF score, graph
    affinity, category match, popularity, friend strength, novelty and
    distance into one relevance score. Trained on a time-split: each user's
    most recent check-ins are held-out positives vs. sampled negatives.
-   Falls back to calibrated default weights when data is too thin. The
-   feature interface is exactly what a LightGBM/two-tower upgrade would take.
+   On top of it, a K-expert mixture-of-experts logistic ranker
+   (services.em.moe_ranker) is fit by EM over latent user segments; when it
+   fits, serving mixes expert scores by the user's segment responsibilities.
+   A Laplace approximation around the MAP weights (services.em.laplace)
+   gives every candidate a predictive logit variance; scores are
+   MacKay-moderated so thinly-evidenced candidates shrink toward 0.5, and
+   each suggestion reports its score_std.
+   Falls back to the single logistic, then to calibrated default weights,
+   when data is too thin. The feature interface is exactly what a
+   LightGBM/two-tower upgrade would take.
 
-5. SERVING — candidates = top-K by MF dot product (brute-force argpartition;
+6. SERVING — candidates = top-K by MF dot product (brute-force argpartition;
    the FAISS/ANN slot once the venue count justifies it) ∪ network venues ∪
    popular, then ranked. Every suggestion carries human-readable reasons.
 """
@@ -52,8 +76,28 @@ from db.models import (
     UserPlaceEvent,
     VenueFeedMessage,
 )
+from services.em.expomf import fit_expomf
+from services.em.laplace import (
+    logistic_laplace_cov,
+    moderated_prob,
+    predictive_logit_var,
+)
+from services.em.location_gmm import fit_location_modes, primary_origin
+from services.em.moe_ranker import fit_moe_logistic, moe_score
+from services.em.signal_weights import learn_signal_weights
 
 logger = logging.getLogger(__name__)
+
+# --- EM component flags (each independently guarded: any failure inside the
+# EM path logs a warning and falls back to the legacy code path) ---
+USE_LEARNED_SIGNAL_WEIGHTS = True
+USE_LOCATION_MODES = True
+USE_EXPOMF = True
+USE_MOE_RANKER = True
+USE_LAPLACE_RANKER = True
+
+RANKER_L2 = 1e-3            # shared by the MAP fit and its Laplace Hessian
+UNCERTAIN_LOGIT_STD = 1.0   # score_std above this flags a suggestion 'uncertain'
 
 # --- Signal weights into the interaction matrix ---
 W_CHECKIN = 1.0
@@ -62,16 +106,32 @@ W_FEED_POST = 0.5
 W_FEED_VIEW = 0.25
 W_PLACE_VIEW = 0.2      # looked at details after search — weak positive
 
+# Signal vocabulary for the Dawid–Skene weight learner; doubles as fallback
+SIGNAL_DEFAULTS = {
+    "checkin": W_CHECKIN,
+    "bounce_attended": W_BOUNCE_ATTENDED,
+    "feed_post": W_FEED_POST,
+    "feed_view": W_FEED_VIEW,
+    "place_view": W_PLACE_VIEW,
+}
+
 RECENCY_HALF_LIFE_DAYS = 30.0
 HISTORY_WINDOW_DAYS = 120
 MAX_HISTORY_ROWS = 20000
 MODEL_TTL_SECONDS = 600
 
-# ALS hyperparameters
+# ALS / ExpoMF hyperparameters
 MF_FACTORS = 32
 MF_ALPHA = 40.0
 MF_REG = 0.1
 MF_ITERS = 12
+EXPO_GEO_SCALE_M = 30_000.0     # exposure prior decays with distance to primary mode
+EXPO_MU_GEO_LO, EXPO_MU_GEO_HI = 0.02, 0.98
+EXPO_POP_LO, EXPO_POP_HI = 0.01, 0.9    # per-item baseline clip, as in services.em.expomf
+
+# Mixture-of-experts ranker
+MOE_EXPERTS = 3
+MOE_MIN_POSITIVES = 500
 
 # Graph embedding
 GRAPH_DIM = 16
@@ -206,6 +266,10 @@ class RecommendationModel:
         self.user_cat: dict[int, dict[str, float]] = {}   # u_idx -> type weights
         self.popularity = np.zeros(0)
         self.centroids: dict[int, tuple] = {}             # user_id -> (lat, lng)
+        self.location_modes: dict[int, list[dict]] = {}   # user_id -> GMM modes
+        self.moe: Optional[dict] = None                   # mixture-of-experts ranker
+        self.ranker_cov: Optional[np.ndarray] = None      # Laplace posterior cov (single ranker)
+        self.moe_covs: Optional[list] = None              # per-expert Laplace covs
         self.ranker_w = DEFAULT_RANKER_W.copy()
         self.ranker_b = DEFAULT_RANKER_B
         self.feat_mean = np.zeros(N_FEATURES)
@@ -282,9 +346,26 @@ async def _load_raw(db: AsyncSession) -> dict:
     }
 
 
-def _build_rows(raw: dict):
+def _signal_observations(raw: dict) -> list[tuple]:
+    """(user_id, place_id, signal_type) tuples for the signal-weight learner."""
+    obs = []
+    for uid, pid, _ts, _lat, _lng in raw["checkins"]:
+        if pid:
+            obs.append((uid, pid, "checkin"))
+    for uid, pid, _ts in raw["bounces"]:
+        obs.append((uid, pid, "bounce_attended"))
+    for uid, pid, _ts in raw["feed_posts"]:
+        if pid:
+            obs.append((uid, pid, "feed_post"))
+    for uid, pid, etype, _ts in raw["events"]:
+        obs.append((uid, pid, "feed_view" if etype == "feed_view" else "place_view"))
+    return obs
+
+
+def _build_rows(raw: dict, weights: Optional[dict] = None):
     """Interaction rows (user_id, place_id, weight, ts) + coord samples."""
     now = raw["now"]
+    w = weights if weights is not None else SIGNAL_DEFAULTS
 
     def decay(ts) -> float:
         if ts is None:
@@ -296,21 +377,50 @@ def _build_rows(raw: dict):
     coords: dict[int, list] = defaultdict(list)
     for uid, pid, ts, lat, lng in raw["checkins"]:
         if pid:
-            rows.append((uid, pid, W_CHECKIN * decay(ts), ts))
+            rows.append((uid, pid, w.get("checkin", W_CHECKIN) * decay(ts), ts))
             coords[uid].append((lat, lng, decay(ts)))
     for uid, pid, ts in raw["bounces"]:
-        rows.append((uid, pid, W_BOUNCE_ATTENDED * decay(ts), ts))
+        rows.append((uid, pid, w.get("bounce_attended", W_BOUNCE_ATTENDED) * decay(ts), ts))
     for uid, pid, ts in raw["feed_posts"]:
         if pid:
-            rows.append((uid, pid, W_FEED_POST * decay(ts), ts))
+            rows.append((uid, pid, w.get("feed_post", W_FEED_POST) * decay(ts), ts))
     for uid, pid, etype, ts in raw["events"]:
-        w = W_FEED_VIEW if etype == "feed_view" else W_PLACE_VIEW
-        rows.append((uid, pid, w * decay(ts), ts))
+        ws = (w.get("feed_view", W_FEED_VIEW) if etype == "feed_view"
+              else w.get("place_view", W_PLACE_VIEW))
+        rows.append((uid, pid, ws * decay(ts), ts))
     # All-time history at floor weight (ts=None keeps it out of the time-split)
     for uid, pid, count in raw.get("old_checkins", []):
         if pid:
             rows.append((uid, pid, ALL_TIME_FLOOR * min(math.log1p(count) + 1, 3.0), None))
     return rows, coords
+
+
+def _exposure_prior(m: RecommendationModel, R: np.ndarray, user_ids: list) -> np.ndarray:
+    """ExpoMF exposure prior: per-venue popularity baseline, sharpened by
+    distance to the user's primary location mode where both are known."""
+    n_users, n_items = R.shape
+    pos_count = (R > 0).sum(axis=0).astype(np.float64)
+    pop = np.clip((pos_count + 1.0) / (n_users + 2.0), EXPO_POP_LO, EXPO_POP_HI)
+    mu = np.tile(pop, (n_users, 1))
+
+    v_lat = np.array([v["lat"] if v["lat"] is not None else np.nan for v in m.venue_meta])
+    v_lng = np.array([v["lng"] if v["lng"] is not None else np.nan for v in m.venue_meta])
+    known = np.isfinite(v_lat) & np.isfinite(v_lng)
+    if not known.any():
+        return mu
+    lat_r, lng_r = np.radians(v_lat[known]), np.radians(v_lng[known])
+
+    for ui, uid in enumerate(user_ids):
+        origin = m.centroids.get(uid)
+        if origin is None:
+            continue
+        p1, l1 = math.radians(origin[0]), math.radians(origin[1])
+        a = (np.sin((lat_r - p1) / 2) ** 2
+             + math.cos(p1) * np.cos(lat_r) * np.sin((lng_r - l1) / 2) ** 2)
+        d = 2 * 6371000 * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+        mu[ui, known] = np.clip(0.5 * pop[known] + 0.5 * np.exp(-d / EXPO_GEO_SCALE_M),
+                                EXPO_MU_GEO_LO, EXPO_MU_GEO_HI)
+    return mu
 
 
 def _fit_core(raw: dict, rows: list, coords: dict) -> RecommendationModel:
@@ -320,11 +430,23 @@ def _fit_core(raw: dict, rows: list, coords: dict) -> RecommendationModel:
 
     for uid, pts in coords.items():
         tot = sum(w for _, _, w in pts)
-        if tot > 0:
-            m.centroids[uid] = (
-                sum(la * w for la, _, w in pts) / tot,
-                sum(ln * w for _, ln, w in pts) / tot,
-            )
+        if tot <= 0:
+            continue
+        m.centroids[uid] = (
+            sum(la * w for la, _, w in pts) / tot,
+            sum(ln * w for _, ln, w in pts) / tot,
+        )
+        if USE_LOCATION_MODES:
+            try:
+                modes = fit_location_modes([(la, ln) for la, ln, _ in pts],
+                                           [w for _, _, w in pts])
+                origin = primary_origin(modes)
+                if origin is not None:
+                    m.location_modes[uid] = modes
+                    m.centroids[uid] = origin
+            except Exception as e:
+                logger.warning(f"Location-mode fit failed for user {uid}, "
+                               f"keeping weighted-mean centroid: {e}")
 
     # ---- venue metadata / indexing ----
     for fk_id, pid, name, address, lat, lng, types_json, bounce_count in raw["places"]:
@@ -366,9 +488,19 @@ def _fit_core(raw: dict, rows: list, coords: dict) -> RecommendationModel:
         if nz.size:
             m.venue_visitors[vi] = {user_ids[int(u)]: float(R[u, vi]) for u in nz}
 
-    # ---- 1. ALS matrix factorization ----
+    # ---- 1. matrix factorization (ExpoMF, ALS fallback) ----
     if n_u > 0 and R.sum() > 0:
-        m.X, m.Y = _als_implicit(R, MF_FACTORS, MF_ALPHA, MF_REG, MF_ITERS)
+        factored = False
+        if USE_EXPOMF:
+            try:
+                mu = _exposure_prior(m, R, user_ids)
+                m.X, m.Y, _, _ = fit_expomf(
+                    R, MF_FACTORS, MF_ALPHA, MF_REG, MF_ITERS, mu_prior=mu)
+                factored = True
+            except Exception as e:
+                logger.warning(f"ExpoMF failed, falling back to ALS: {e}")
+        if not factored:
+            m.X, m.Y = _als_implicit(R, MF_FACTORS, MF_ALPHA, MF_REG, MF_ITERS)
     else:
         m.X = np.zeros((max(n_u, 1), 2))
         m.Y = np.zeros((n_v, 2))
@@ -526,7 +658,7 @@ def _train_ranker(m: RecommendationModel, rows: list, user_ids: list):
 
     rng = np.random.default_rng(11)
     n_v = len(m.venue_ids)
-    F, y = [], []
+    F, y, uids = [], [], []
     for uid, items in by_user.items():
         if len(items) < 3:
             continue
@@ -547,11 +679,13 @@ def _train_ranker(m: RecommendationModel, rows: list, user_ids: list):
                 continue
             F.append(_features(m, uid, ui, vi, origin, ppr))
             y.append(1.0)
+            uids.append(uid)
             for _ in range(3):
                 nvi = int(rng.integers(0, n_v))
                 if nvi not in seen:
                     F.append(_features(m, uid, ui, nvi, origin, ppr))
                     y.append(0.0)
+                    uids.append(uid)
 
     if sum(y) < MIN_TRAIN_POSITIVES:
         return  # keep default weights
@@ -561,17 +695,47 @@ def _train_ranker(m: RecommendationModel, rows: list, user_ids: list):
     m.feat_mean = F.mean(axis=0)
     m.feat_std = np.maximum(F.std(axis=0), 1e-6)
     Fz = (F - m.feat_mean) / m.feat_std
-    m.ranker_w, m.ranker_b = _fit_logistic(Fz, y)
+    m.ranker_w, m.ranker_b = _fit_logistic(Fz, y, l2=RANKER_L2)
     m.ranker_learned = True
+
+    if USE_LAPLACE_RANKER:
+        try:
+            m.ranker_cov = logistic_laplace_cov(Fz, y, m.ranker_w, m.ranker_b,
+                                                l2=RANKER_L2)
+        except Exception as e:
+            logger.warning(f"Laplace ranker covariance failed: {e}")
+
+    if USE_MOE_RANKER:
+        try:
+            m.moe = fit_moe_logistic(Fz, y, uids, K=MOE_EXPERTS,
+                                     min_positives=MOE_MIN_POSITIVES)
+        except Exception as e:
+            logger.warning(f"MoE ranker fit failed, keeping single logistic: {e}")
+        if m.moe is not None and USE_LAPLACE_RANKER:
+            try:
+                resp, pi = m.moe["resp"], m.moe["pi"]
+                RW = np.array([resp.get(u, pi) for u in uids])
+                covs = [
+                    logistic_laplace_cov(
+                        Fz, y, m.moe["experts_w"][k], float(m.moe["experts_b"][k]),
+                        l2=RANKER_L2, sample_weight=RW[:, k])
+                    for k in range(len(pi))
+                ]
+                m.moe_covs = None if any(c is None for c in covs) else covs
+            except Exception as e:
+                m.moe_covs = None
+                logger.warning(f"MoE Laplace covariances failed: {e}")
 
 
 def _evaluate(m_train: RecommendationModel, test_by_user: dict[int, set]) -> Optional[dict]:
     """Recall@10 / MRR on held-out first visits, vs a popularity baseline.
     The eval model was fit WITHOUT these interactions — no leakage."""
     hits, rr, base_hits, n_cases = 0, 0.0, 0, 0
+    stds: list[float] = []
     pop_order = np.argsort(-m_train.popularity)
     for uid, positives in test_by_user.items():
         recs = recommend_for_user(m_train, uid, limit=50)
+        stds.extend(r["score_std"] for r in recs if r.get("score_std") is not None)
         rec_ids = [r["place_id"] for r in recs]
         ui = m_train.user_index.get(uid)
         trained_on = set(m_train.R_sparse.get(ui, {}).keys()) if ui is not None else set()
@@ -592,13 +756,20 @@ def _evaluate(m_train: RecommendationModel, test_by_user: dict[int, set]) -> Opt
         "recall_at_10": round(hits / n_cases, 4),
         "mrr_at_50": round(rr / n_cases, 4),
         "popularity_baseline_recall_at_10": round(base_hits / n_cases, 4),
+        "mean_score_std": round(sum(stds) / len(stds), 4) if stds else None,
     }
 
 
 def _fit(raw: dict) -> RecommendationModel:
     """Full fit: honest time-split eval on a train-only model, then the
     production model over all interactions."""
-    rows, coords = _build_rows(raw)
+    weights = SIGNAL_DEFAULTS
+    if USE_LEARNED_SIGNAL_WEIGHTS:
+        try:
+            weights = learn_signal_weights(_signal_observations(raw), SIGNAL_DEFAULTS)
+        except Exception as e:
+            logger.warning(f"Signal-weight EM failed, using default weights: {e}")
+    rows, coords = _build_rows(raw, weights)
 
     # Per-user time split — most recent first-visits held out for eval
     by_user: dict[int, list] = defaultdict(list)
@@ -703,12 +874,27 @@ def recommend_for_user(
         f = _features(m, user_id, ui, vi, origin, ppr)
         fz = (f - m.feat_mean) / m.feat_std if m.ranker_learned else f
         z = float(fz @ m.ranker_w + m.ranker_b)
-        score = 1.0 / (1.0 + math.exp(-max(min(z, 30), -30)))
-        scored.append((score, vi, f))
+        s2 = None
+        if m.ranker_cov is not None:
+            s2 = predictive_logit_var(fz, m.ranker_cov)
+            score = moderated_prob(z, s2)
+        else:
+            score = 1.0 / (1.0 + math.exp(-max(min(z, 30), -30)))
+        if m.moe is not None:
+            try:
+                if m.moe_covs is not None:
+                    score, s2 = _moe_moderated(m, fz, user_id)
+                else:
+                    score = moe_score(m.moe, fz, group=user_id)
+                    s2 = None
+            except Exception as e:
+                m.moe = None
+                logger.warning(f"MoE scoring failed, using single ranker: {e}")
+        scored.append((score, vi, f, s2))
     scored.sort(key=lambda t: t[0], reverse=True)
 
     results = []
-    for score, vi, f in scored[:limit]:
+    for score, vi, f, s2 in scored[:limit]:
         meta = m.venue_meta[vi]
         reasons = _reasons(m, user_id, ui, vi, f)
         distance_m = None
@@ -723,10 +909,27 @@ def recommend_for_user(
             "longitude": meta["lng"],
             "distance_m": distance_m,
             "score": round(score, 5),
+            "score_std": round(math.sqrt(s2), 4) if s2 is not None else None,
+            "uncertain": bool(s2 is not None and math.sqrt(s2) > UNCERTAIN_LOGIT_STD),
             "reasons": reasons,
             "friend_count": _friend_count(m, user_id, vi),
         })
     return results
+
+
+def _moe_moderated(m: RecommendationModel, fz: np.ndarray, user_id: int):
+    """Responsibility-mixed moderated expert scores. Reported variance is the
+    law-of-total-variance on logits: within-expert s2_k plus between-expert
+    spread — disagreeing experts read as uncertainty, not confidence."""
+    moe = m.moe
+    r = np.asarray(moe["resp"].get(user_id, moe["pi"]), dtype=np.float64)
+    logits = moe["experts_w"] @ fz + moe["experts_b"]
+    s2s = np.array([predictive_logit_var(fz, cov) for cov in m.moe_covs])
+    score = float(sum(rk * moderated_prob(float(mk), float(vk))
+                      for rk, mk, vk in zip(r, logits, s2s)))
+    mbar = float(r @ logits)
+    total_var = float(r @ s2s + r @ (logits - mbar) ** 2)
+    return score, total_var
 
 
 def _friend_count(m: RecommendationModel, user_id: int, vi: int) -> int:

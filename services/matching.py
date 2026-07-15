@@ -52,6 +52,17 @@ co-bounce attendance, and close-friend upgrades all observe the latent;
 repeated co-presence with NO action is weak negative evidence (exposure
 without a click). Unfollows would be strong negative evidence but follows
 are hard-deleted today — noted for a future event log.
+
+Empirical-Bayes calibration layer: the EVIDENCE table and the prior's
+weights and intercept above are hand-set defaults. When USE_EM_CALIBRATION
+is on, each fit re-learns them from the decayed event log by EM
+(services.em.matching_em.calibrate_matching), holding tau and the prior
+variance FIXED — the likelihood is invariant to an affine rescaling of the
+latent, so those two constants anchor its scale. A successful calibration
+is stored on the model (evidence_table, cal_weights, cal_b) and
+pair_posterior reads it; thin data (fewer than 30 feature-bearing
+evidenced pairs) or any calibration failure leaves the hand-tuned
+constants in force.
 """
 
 import asyncio
@@ -77,6 +88,7 @@ from db.models import (
     Place,
     UserAgentProfile,
 )
+from services.em.matching_em import calibrate_matching
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +115,8 @@ MAG_VAR_SCALE = 4.0            # how strongly magnetism uncertainty widens the p
 
 W_TASTE, W_GRAPH, W_KAPPA, W_MAG = 0.8, 0.6, 0.5, 0.4
 IDEA_BOOST = 0.3
+
+USE_EM_CALIBRATION = True
 
 HISTORY_WINDOW_DAYS = 180
 MAX_HISTORY_ROWS = 30000
@@ -188,6 +202,10 @@ class MatchingModel:
         self.rec_X = None
         self.rec_G = None
         self.b: float = 0.0                         # calibrated intercept
+        # EM-calibrated parameters; None -> hand-tuned constants apply
+        self.evidence_table: Optional[dict] = None
+        self.cal_weights: Optional[tuple] = None
+        self.cal_b: Optional[float] = None
         # digest inputs for the profile agent
         self.copresence_partners: dict[int, dict[int, int]] = defaultdict(dict)
 
@@ -431,6 +449,43 @@ def _fit(raw: dict, recsys=None) -> MatchingModel:
     # uninformed pair: features ~ 0, so mu0 = b; want P(A > tau) = rho
     m.b = TAU + sigma_bar * _phi_inv(rho)
 
+    # ---- EM calibration of the evidence table + prior ----
+    if USE_EM_CALIBRATION:
+        try:
+            pair_features = {
+                (i, j): (
+                    *_embedding_sims(m, i, j),
+                    trait_compat(m.traits.get(i), m.traits.get(j)),
+                    m.magnetism_z.get(j, 0.0),
+                )
+                for (i, j) in m.evidence
+            }
+            decayed = {
+                pair: [(etype, _decay(now_ts - t)) for (etype, t) in events]
+                for pair, events in m.evidence.items()
+            }
+            cal = calibrate_matching(
+                decayed, pair_features, EVIDENCE,
+                (W_TASTE, W_GRAPH, W_KAPPA, W_MAG), m.b,
+                idea_pairs=set(m.idea_pairs), idea_boost=IDEA_BOOST,
+                # Few iterations on purpose: the informative empirical-Bayes
+                # transient, stopped well before the consensus-collapse regime.
+                iters=6,
+            )
+            if cal is None:
+                logger.info("Matching EM calibration skipped; hand-tuned constants apply")
+            else:
+                m.evidence_table = cal["evidence_table"]
+                m.cal_weights = cal["weights"]
+                m.cal_b = cal["b"]
+                logger.info(
+                    f"Matching EM calibration: {cal['n_pairs']} pairs, "
+                    f"loglik {cal['loglik_path'][0]:.2f} -> {cal['loglik_path'][-1]:.2f}, "
+                    f"b {m.b:.3f} -> {m.cal_b:.3f}"
+                )
+        except Exception as e:
+            logger.warning(f"Matching EM calibration failed; hand-tuned constants apply: {e}")
+
     m.built_at = time.time()
     logger.info(
         f"Matching model: {len(m.evidence)} evidenced pairs, "
@@ -482,19 +537,25 @@ def pair_posterior(m: MatchingModel, i: int, j: int, now_ts: Optional[float] = N
     """Full posterior for A_(i->j): mean, sd, tail probability, contributions."""
     now_ts = now_ts or time.time()
 
+    table = getattr(m, "evidence_table", None) or EVIDENCE
+    w_t, w_g, w_k, w_m = getattr(m, "cal_weights", None) or (W_TASTE, W_GRAPH, W_KAPPA, W_MAG)
+    b = getattr(m, "cal_b", None)
+    if b is None:
+        b = m.b
+
     taste, graph = _embedding_sims(m, i, j)
     kappa = trait_compat(m.traits.get(i), m.traits.get(j))
     mag_z = m.magnetism_z.get(j, 0.0)
     idea = IDEA_BOOST if (i, j) in m.idea_pairs else 0.0
 
-    mu0 = m.b + W_TASTE * taste + W_GRAPH * graph + W_KAPPA * kappa + W_MAG * mag_z + idea
+    mu0 = b + w_t * taste + w_g * graph + w_k * kappa + w_m * mag_z + idea
     var0 = PRIOR_VAR + MAG_VAR_SCALE * m.magnetism_var.get(j, 0.0)
 
     lam = 1.0 / var0
     num = mu0 / var0
     contribs: dict[str, float] = {}
     for (etype, t) in m.evidence.get((i, j), []):
-        y, sigma = EVIDENCE[etype]
+        y, sigma = table[etype]
         d = _decay(now_ts - t)
         lam += d / (sigma * sigma)
         num += d * y / (sigma * sigma)

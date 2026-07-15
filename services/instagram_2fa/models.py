@@ -19,10 +19,11 @@ class PendingVerification(BaseModel):
     client_id: str = "litapp"  # Service identifier for future multi-client support
     user_id: int
     instagram_handle: str  # Normalized (lowercase, no @)
-    verification_code: str  # 6-digit code
+    verification_code: str  # 4-digit code
     status: VerificationStatus = VerificationStatus.PENDING
     created_at: datetime
     dm_sent_at: Optional[datetime] = None
+    attempts: int = 0  # Failed confirm attempts
     callback_url: Optional[str] = None  # For external services (future)
 
 
@@ -35,7 +36,7 @@ class VerificationRequest(BaseModel):
 
 class VerificationConfirm(BaseModel):
     """Request to confirm verification code"""
-    code: str = Field(..., min_length=6, max_length=6)
+    code: str = Field(..., min_length=4, max_length=4, pattern=r"^\d{4}$")
 
 
 class VerificationStatusResponse(BaseModel):
@@ -44,6 +45,15 @@ class VerificationStatusResponse(BaseModel):
     instagram_handle: str
     message: str
     dm_sent_at: Optional[datetime] = None
+    instagram_profile_pic: Optional[str] = None
+
+
+class VerificationConfirmResponse(BaseModel):
+    """Response after successfully confirming a code"""
+    status: VerificationStatus
+    instagram_handle: str
+    instagram_profile_pic: Optional[str] = None
+    message: str
 
 
 class VerificationRequestResponse(BaseModel):

@@ -57,7 +57,7 @@ def setup_apple_private_key():
 def main():
     """Main startup sequence"""
     print("=" * 60)
-    print("🚀 BitBasel Backend - Railway Deployment Startup")
+    print("🚀 D2B Backend - Railway Deployment Startup")
     print("=" * 60)
 
     # Step 1: Create directories

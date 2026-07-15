@@ -48,8 +48,8 @@ class User(Base):
     qr_token = Column(String(64), unique=True, index=True, nullable=True)
 
     # Social handles
-    instagram_handle = Column(String(30), nullable=True)
     instagram_profile_pic = Column(Text, nullable=True)
+    instagram_verified = Column(Boolean, default=False, nullable=False)
     linkedin_handle = Column(String(100), nullable=True)
 
     # Legacy fields
@@ -532,6 +532,29 @@ class DirectMessageReaction(Base):
 
     __table_args__ = (
         UniqueConstraint('message_id', 'user_id', name='uq_message_reaction_user'),
+    )
+
+
+class BounceArrival(Base):
+    """First confirmed on-site arrival of a user at a bounce.
+
+    Written idempotently by the geofence hook on location updates
+    (method='geofence') or by the explicit check-in endpoints
+    (method='checkin'). Feeds the venue attendance forecast.
+    """
+    __tablename__ = "bounce_arrivals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    bounce_id = Column(Integer, ForeignKey("bounces.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    arrived_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    method = Column(String(16), default='geofence', nullable=False)  # 'geofence' | 'checkin'
+
+    bounce = relationship("Bounce")
+    user = relationship("User")
+
+    __table_args__ = (
+        UniqueConstraint('bounce_id', 'user_id', name='uq_bounce_arrival_user'),
     )
 
 

@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# BitBasel Backend - Railway Deployment Script
+# D2B Backend - Railway Deployment Script
 # This script helps you deploy to Railway step-by-step
 
 set -e
 
 echo "============================================================"
-echo "🚀 BitBasel Backend - Railway Deployment"
+echo "🚀 D2B Backend - Railway Deployment"
 echo "============================================================"
 echo ""
 

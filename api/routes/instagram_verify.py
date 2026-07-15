@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import settings
 from db.database import get_async_session
 from db.models import User
 from api.dependencies import get_current_user, limiter
@@ -15,6 +16,7 @@ from services.instagram_2fa import (
     VerificationConfirm,
     VerificationStatusResponse,
     VerificationRequestResponse,
+    VerificationConfirmResponse,
     VerificationStatus,
 )
 
@@ -33,8 +35,8 @@ async def request_instagram_verification(
     Start Instagram verification process.
 
     1. User claims their Instagram handle
-    2. A pending verification is created with a 6-digit code
-    3. User should follow @litapp on Instagram
+    2. A pending verification is created with a 4-digit code
+    3. User follows the app's Instagram account
     4. When detected, a DM with the code will be sent
     """
     try:
@@ -48,8 +50,9 @@ async def request_instagram_verification(
             instagram_handle=verification.instagram_handle,
             message="Verification started",
             instructions=(
-                f"Follow @litapp on Instagram from your account @{verification.instagram_handle}. "
-                "You will receive a DM with a 6-digit verification code."
+                f"Follow @{settings.IG_USERNAME} on Instagram from your account "
+                f"@{verification.instagram_handle}. "
+                "You will receive a DM with a 4-digit verification code."
             )
         )
 
@@ -65,7 +68,7 @@ async def request_instagram_verification(
         )
 
 
-@router.post("/confirm", response_model=VerificationStatusResponse)
+@router.post("/confirm", response_model=VerificationConfirmResponse)
 @limiter.limit("10/minute")
 async def confirm_instagram_verification(
     request: Request,
@@ -74,11 +77,11 @@ async def confirm_instagram_verification(
     db: AsyncSession = Depends(get_async_session)
 ):
     """
-    Confirm Instagram verification with the 6-digit code.
+    Confirm Instagram verification with the 4-digit code.
 
-    The code is sent via Instagram DM after following @litapp.
+    The code is sent via Instagram DM after following the app's account.
     """
-    success, message = await confirm_code(
+    success, message, result = await confirm_code(
         user_id=current_user.id,
         code=body.code,
         db=db
@@ -90,13 +93,11 @@ async def confirm_instagram_verification(
             detail=message
         )
 
-    verification = await get_verification(current_user.id)
-
-    return VerificationStatusResponse(
+    return VerificationConfirmResponse(
         status=VerificationStatus.VERIFIED,
-        instagram_handle=verification.instagram_handle if verification else "",
-        message=message,
-        dm_sent_at=verification.dm_sent_at if verification else None
+        instagram_handle=result["instagram_handle"],
+        instagram_profile_pic=result["instagram_profile_pic"],
+        message=message
     )
 
 
@@ -110,7 +111,7 @@ async def get_verification_status(
     Get current Instagram verification status.
 
     Possible statuses:
-    - pending: Waiting for user to follow @litapp
+    - pending: Waiting for user to follow the app's Instagram account
     - code_sent: DM sent, waiting for code confirmation
     - verified: Verification complete
     - failed: Verification failed
@@ -124,7 +125,8 @@ async def get_verification_status(
             return VerificationStatusResponse(
                 status=VerificationStatus.VERIFIED,
                 instagram_handle=current_user.instagram_handle,
-                message="Instagram already verified"
+                message="Instagram already verified",
+                instagram_profile_pic=current_user.instagram_profile_pic
             )
 
         raise HTTPException(
@@ -133,7 +135,7 @@ async def get_verification_status(
         )
 
     status_messages = {
-        VerificationStatus.PENDING: "Waiting for you to follow @litapp on Instagram",
+        VerificationStatus.PENDING: f"Waiting for you to follow @{settings.IG_USERNAME} on Instagram",
         VerificationStatus.CODE_SENT: "Verification code sent via DM. Check your Instagram messages.",
         VerificationStatus.VERIFIED: "Instagram account verified",
         VerificationStatus.FAILED: "Verification failed",
@@ -144,7 +146,11 @@ async def get_verification_status(
         status=verification.status,
         instagram_handle=verification.instagram_handle,
         message=status_messages.get(verification.status, "Unknown status"),
-        dm_sent_at=verification.dm_sent_at
+        dm_sent_at=verification.dm_sent_at,
+        instagram_profile_pic=(
+            current_user.instagram_profile_pic
+            if verification.status == VerificationStatus.VERIFIED else None
+        )
     )
 
 

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from core.config import settings
+from services.redis import get_redis
 from .client import get_ig_client
 from .service import (
     get_all_pending_handles,
@@ -24,54 +25,65 @@ _running = False
 async def _poll_followers():
     """
     Single poll iteration:
-    1. Get new followers from Instagram
-    2. Match against pending verifications
+    1. If any verifications are pending, fetch the FULL follower list
+    2. Match pending handles against it
     3. Send DM with verification code
+
+    Matching against the full list (not a new-follower diff) means users who
+    followed before requesting verification — or whose DM failed last tick —
+    still get their code on the next poll.
     """
-    ig_client = await get_ig_client()
-
-    # Get all current followers and find new ones
-    new_follower_pks = await ig_client.get_new_followers()
-
-    if not new_follower_pks:
-        return
-
-    logger.info(f"Found {len(new_follower_pks)} new followers")
-
-    # Get all pending verification handles
+    # Skip all Instagram traffic while nothing is pending
     pending_handles = await get_all_pending_handles()
     if not pending_handles:
         return
 
-    # For each new follower, check if their username matches a pending verification
-    for pk in new_follower_pks:
-        username = await ig_client.get_username_by_pk(pk)
-        if not username:
+    # Cross-worker lock: with multiple workers/instances, only one may DM per tick
+    try:
+        r = await get_redis()
+        acquired = await r.set(
+            "locks:ig_poll_tick", "1",
+            nx=True, ex=max(settings.IG_POLL_INTERVAL - 5, 10)
+        )
+        if not acquired:
+            return
+    except Exception as e:
+        logger.warning(f"IG poll lock unavailable, proceeding without it: {e}")
+
+    ig_client = await get_ig_client()
+    followers = await ig_client.get_followers()
+    if not followers:
+        return
+
+    for handle, user_id in pending_handles.items():
+        if handle not in followers:
             continue
 
-        # Check if this username has a pending verification
-        if username in pending_handles:
-            user_id = pending_handles[username]
-            verification = await get_verification(user_id)
+        verification = await get_verification(user_id)
+        if not verification or verification.status != VerificationStatus.PENDING:
+            continue
 
-            if verification and verification.status == VerificationStatus.PENDING:
-                # Send DM with verification code
-                message = (
-                    f"Your Lit App verification code is: {verification.verification_code}\n\n"
-                    f"Enter this code in the app to verify your Instagram account."
-                )
+        pk = await ig_client.get_user_pk_by_username(handle)
+        if not pk:
+            logger.warning(f"Could not resolve pk for @{handle}")
+            continue
 
-                success = await ig_client.send_dm(pk, message)
+        message = (
+            f"Your verification code is: {verification.verification_code}\n\n"
+            f"Enter this code in the app to verify your Instagram account."
+        )
 
-                if success:
-                    await update_verification_status(
-                        user_id,
-                        VerificationStatus.CODE_SENT,
-                        dm_sent_at=datetime.now(timezone.utc)
-                    )
-                    logger.info(f"Verification DM sent to @{username} for user {user_id}")
-                else:
-                    logger.error(f"Failed to send verification DM to @{username}")
+        success = await ig_client.send_dm(pk, message)
+
+        if success:
+            await update_verification_status(
+                user_id,
+                VerificationStatus.CODE_SENT,
+                dm_sent_at=datetime.now(timezone.utc)
+            )
+            logger.info(f"Verification DM sent to @{handle} for user {user_id}")
+        else:
+            logger.error(f"Failed to send verification DM to @{handle}")
 
 
 async def _poller_loop():

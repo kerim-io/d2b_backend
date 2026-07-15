@@ -39,6 +39,7 @@ from .models import (
     VerificationConfirm,
     VerificationStatusResponse,
     VerificationRequestResponse,
+    VerificationConfirmResponse,
 )
 
 __all__ = [
@@ -59,4 +60,5 @@ __all__ = [
     "VerificationConfirm",
     "VerificationStatusResponse",
     "VerificationRequestResponse",
+    "VerificationConfirmResponse",
 ]

@@ -23,7 +23,7 @@ router = APIRouter(prefix="/checkins", tags=["checkins"])
 
 # Constants
 CHECKIN_PROXIMITY_METERS = 50  # Must be within 50m to check in
-CHECKIN_EXPIRY_HOURS = 24  # Check-ins expire after 24 hours of inactivity
+CHECKIN_EXPIRY_HOURS = 4  # Idle TTL: expires this long after the last presence signal
 AUTO_CHECKOUT_RADIUS_METERS = 150  # Auto-checkout when user is >150m from venue (hysteresis)
 
 
@@ -49,7 +49,9 @@ async def move_checkin_to_history(db: AsyncSession, checkin: CheckIn) -> None:
 async def auto_checkout_if_needed(db: AsyncSession, user_id: int, user_lat: float, user_lng: float) -> Optional[str]:
     """
     Check if user has an active venue check-in and is far enough away to auto-checkout.
-    Returns the place_id if auto-checkout was performed, None otherwise.
+    While the user remains within the radius this refreshes last_seen_at instead
+    (presence heartbeat). Returns the place_id if auto-checkout was performed,
+    None otherwise.
     """
     expiry_time = datetime.now(timezone.utc) - timedelta(hours=CHECKIN_EXPIRY_HOURS)
     result = await db.execute(
@@ -76,6 +78,11 @@ async def auto_checkout_if_needed(db: AsyncSession, user_id: int, user_lat: floa
 
     distance = haversine_distance(user_lat, user_lng, place.latitude, place.longitude)
     if distance <= AUTO_CHECKOUT_RADIUS_METERS:
+        # Still at the venue: presence ping. Keeps the check-in alive past the
+        # idle TTL so people don't expire mid-session, while anyone whose
+        # location goes quiet ages out after CHECKIN_EXPIRY_HOURS.
+        checkin.last_seen_at = datetime.now(timezone.utc)
+        await db.commit()
         return None
 
     place_id = checkin.place_id
@@ -372,6 +379,9 @@ async def checkin_to_venue(
             status_code=400,
             detail=f"You must be within {CHECKIN_PROXIMITY_METERS}m of the venue to check in. You are {int(distance)}m away."
         )
+
+    from services.venue_forecast import scan_geofence_arrivals
+    scan_geofence_arrivals(current_user.id, checkin_data.latitude, checkin_data.longitude, method="checkin")
 
     # Lock ALL active check-ins for this user to prevent race conditions
     result = await db.execute(

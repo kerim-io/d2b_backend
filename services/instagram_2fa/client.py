@@ -1,5 +1,10 @@
-"""Instagram client wrapper using instagrapi with session persistence"""
+"""Instagram client wrapper using instagrapi with session persistence
 
+All instagrapi calls are synchronous HTTP under the hood — they run via
+asyncio.to_thread so a slow Instagram request never blocks the event loop.
+"""
+
+import asyncio
 import json
 import logging
 from typing import Optional, Set
@@ -13,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 # Redis keys
 REDIS_IG_SESSION = "ig_session"
-REDIS_IG_FOLLOWERS = "ig_followers"
 
 
 class InstagramClient:
@@ -41,7 +45,7 @@ class InstagramClient:
                 self._client = Client()
                 self._client.set_settings(session_data)
                 # Try to get user info to verify session is valid
-                self._client.get_timeline_feed()
+                await asyncio.to_thread(self._client.get_timeline_feed)
                 logger.info("Instagram session loaded from Redis")
                 return True
             except (LoginRequired, ChallengeRequired, Exception) as e:
@@ -66,7 +70,9 @@ class InstagramClient:
         # Fresh login
         try:
             self._client = Client()
-            self._client.login(settings.IG_USERNAME, settings.IG_PASSWORD)
+            await asyncio.to_thread(
+                self._client.login, settings.IG_USERNAME, settings.IG_PASSWORD
+            )
             await self._save_session()
             self._logged_in = True
             logger.info(f"Instagram login successful as {settings.IG_USERNAME}")
@@ -85,26 +91,12 @@ class InstagramClient:
 
         try:
             user_id = self._client.user_id
-            followers = self._client.user_followers(user_id)
+            followers = await asyncio.to_thread(self._client.user_followers, user_id)
             # Return set of normalized usernames
             return {user.username.lower() for user in followers.values()}
         except Exception as e:
             logger.error(f"Failed to get followers: {e}")
             self._logged_in = False  # Force re-login on next attempt
-            return set()
-
-    async def get_follower_pks(self) -> Set[int]:
-        """Get set of follower PKs (primary keys/user IDs)"""
-        if not await self.login():
-            return set()
-
-        try:
-            user_id = self._client.user_id
-            followers = self._client.user_followers(user_id)
-            return set(followers.keys())
-        except Exception as e:
-            logger.error(f"Failed to get follower PKs: {e}")
-            self._logged_in = False
             return set()
 
     async def get_user_pk_by_username(self, username: str) -> Optional[int]:
@@ -113,7 +105,7 @@ class InstagramClient:
             return None
 
         try:
-            user = self._client.user_info_by_username(username)
+            user = await asyncio.to_thread(self._client.user_info_by_username, username)
             return user.pk
         except Exception as e:
             logger.warning(f"Failed to get user PK for {username}: {e}")
@@ -125,7 +117,7 @@ class InstagramClient:
             return False
 
         try:
-            self._client.direct_send(message, [user_pk])
+            await asyncio.to_thread(self._client.direct_send, message, [user_pk])
             logger.info(f"DM sent to user PK {user_pk}")
             return True
         except Exception as e:
@@ -138,46 +130,6 @@ class InstagramClient:
         if user_pk:
             return await self.send_dm(user_pk, message)
         return False
-
-    async def get_known_followers(self) -> Set[int]:
-        """Get the cached set of known follower PKs from Redis"""
-        redis = await get_redis()
-        members = await redis.smembers(REDIS_IG_FOLLOWERS)
-        return {int(pk) for pk in members} if members else set()
-
-    async def update_known_followers(self, follower_pks: Set[int]) -> None:
-        """Update the cached set of known followers in Redis"""
-        redis = await get_redis()
-        if follower_pks:
-            # Clear and re-add all followers
-            await redis.delete(REDIS_IG_FOLLOWERS)
-            await redis.sadd(REDIS_IG_FOLLOWERS, *[str(pk) for pk in follower_pks])
-
-    async def get_new_followers(self) -> Set[int]:
-        """Get PKs of new followers since last check"""
-        current_followers = await self.get_follower_pks()
-        if not current_followers:
-            return set()
-
-        known_followers = await self.get_known_followers()
-        new_followers = current_followers - known_followers
-
-        # Update known followers
-        await self.update_known_followers(current_followers)
-
-        return new_followers
-
-    async def get_username_by_pk(self, user_pk: int) -> Optional[str]:
-        """Get username by user PK"""
-        if not await self.login():
-            return None
-
-        try:
-            user = self._client.user_info(user_pk)
-            return user.username.lower()
-        except Exception as e:
-            logger.warning(f"Failed to get username for PK {user_pk}: {e}")
-            return None
 
 
 # Singleton instance

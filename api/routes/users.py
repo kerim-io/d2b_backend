@@ -54,7 +54,6 @@ class ProfileUpdate(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     profile_picture_url: Optional[str] = None
-    instagram_handle: Optional[str] = None
     # Privacy settings for Art Basel Miami access control
     phone_visible: Optional[bool] = None
     email_visible: Optional[bool] = None
@@ -86,6 +85,7 @@ class ProfileResponse(BaseModel):
     # Social handles
     instagram_handle: Optional[str] = None
     instagram_profile_pic: Optional[str] = None
+    instagram_verified: Optional[bool] = None
     linkedin_handle: Optional[str] = None
     # Stats
     followers_count: int = 0
@@ -242,6 +242,7 @@ async def get_profile(
         has_profile=current_user.has_profile,
         instagram_handle=current_user.instagram_handle,
         instagram_profile_pic=current_user.instagram_profile_pic,
+        instagram_verified=current_user.instagram_verified,
         linkedin_handle=current_user.linkedin_handle,
         followers_count=followers_count,
         following_count=following_count,
@@ -273,10 +274,8 @@ async def update_profile_full(
         current_user.email = profile_data.email
     if profile_data.profile_picture_url is not None:
         current_user.profile_picture = profile_data.profile_picture_url
-    if profile_data.instagram_handle is not None:
-        # Normalize instagram handle: remove @ prefix if present, lowercase
-        handle = profile_data.instagram_handle.strip().lstrip('@').lower()
-        current_user.instagram_handle = handle if handle else None
+    # instagram_handle is intentionally not settable here — handles are only
+    # written by the verification flow (services/instagram_2fa)
 
     # Privacy settings
     if profile_data.phone_visible is not None:
@@ -301,6 +300,7 @@ async def update_profile_full(
         email_visible=current_user.email_visible,
         instagram_handle=current_user.instagram_handle,
         instagram_profile_pic=current_user.instagram_profile_pic,
+        instagram_verified=current_user.instagram_verified,
         linkedin_handle=current_user.linkedin_handle
     )
 
@@ -315,33 +315,35 @@ async def update_instagram_handle(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_async_session)
 ):
-    """Update current user's Instagram handle and fetch their profile pic"""
-    handle = data.instagram_handle
+    """Clear the current user's Instagram handle.
 
-    # Clean handle - remove @ if present
+    Setting a handle through this endpoint is no longer allowed — handles are
+    only written by the ownership verification flow (POST /instagram/verify/*).
+    """
+    handle = (data.instagram_handle or "").lstrip("@").strip()
+
     if handle:
-        handle = handle.lstrip("@").strip()
-        if len(handle) > 30:
-            raise HTTPException(status_code=400, detail="Instagram handle too long")
+        raise HTTPException(
+            status_code=403,
+            detail="Instagram handles must be verified. Use the in-app verification flow."
+        )
 
-    current_user.instagram_handle = handle if handle else None
-    current_user.instagram_profile_pic = None  # Reset pic
-
-    # Fetch profile pic if handle provided
-    if handle:
-        profile = await fetch_instagram_profile(handle)
-        if profile.profile_pic_url:
-            current_user.instagram_profile_pic = profile.profile_pic_url
-            logger.info(f"Set IG pic for user {current_user.id} handle={handle}")
-        else:
-            logger.warning(f"Failed to fetch IG pic for user {current_user.id} handle={handle}")
-
+    current_user.instagram_handle = None
+    current_user.instagram_profile_pic = None
+    current_user.instagram_verified = False
     await db.commit()
+
+    # Drop any in-flight verification so it can't resurrect the handle
+    try:
+        from services.instagram_2fa import cancel_verification
+        await cancel_verification(current_user.id)
+    except Exception as e:
+        logger.warning(f"Could not cancel pending IG verification for user {current_user.id}: {e}")
 
     return {
         "success": True,
-        "instagram_handle": current_user.instagram_handle,
-        "instagram_profile_pic": current_user.instagram_profile_pic
+        "instagram_handle": None,
+        "instagram_profile_pic": None
     }
 
 
@@ -1148,6 +1150,9 @@ async def update_location(
     # Auto-checkout from venue if user has moved far enough away
     await auto_checkout_if_needed(db, current_user.id, location.latitude, location.longitude)
 
+    from services.venue_forecast import scan_geofence_arrivals
+    scan_geofence_arrivals(current_user.id, location.latitude, location.longitude)
+
     city_label = city["name"].title()
     if can_post:
         return LocationResponse(
@@ -1182,6 +1187,9 @@ async def heartbeat(
     current_user.last_location_lon = data.longitude
     current_user.last_location_update = datetime.now(timezone.utc)
     await db.commit()
+
+    from services.venue_forecast import scan_geofence_arrivals
+    scan_geofence_arrivals(current_user.id, data.latitude, data.longitude)
 
     r = await get_redis()
     await r.set(f"user:alive:{current_user.id}", "1", ex=90)

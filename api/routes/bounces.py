@@ -23,6 +23,14 @@ logger = logging.getLogger(__name__)
 ATTENDEE_EXPIRY_MINUTES = 15
 # Proximity radius for auto-checkin (in km)
 BOUNCE_PROXIMITY_KM = 0.01  # 10 meters
+# Active feeds hide bounces this long after their start time; nothing ever
+# flips status='active' on its own, so read-side expiry is the cutoff.
+BOUNCE_PAST_VISIBILITY_HOURS = 6
+
+
+def bounce_visibility_cutoff(now: Optional[datetime] = None) -> datetime:
+    """Oldest bounce_time still shown in active feeds."""
+    return (now or datetime.now(timezone.utc)) - timedelta(hours=BOUNCE_PAST_VISIBILITY_HOURS)
 
 
 async def get_venue_photo_url(db: AsyncSession, places_fk_id: Optional[int]) -> Optional[str]:
@@ -347,6 +355,8 @@ async def get_bounces(
     # Filter by status
     if status_filter:
         stmt = stmt.where(Bounce.status == status_filter)
+    if status_filter == "active":
+        stmt = stmt.where(Bounce.bounce_time >= bounce_visibility_cutoff())
 
     stmt = stmt.order_by(desc(Bounce.bounce_time))
 
@@ -410,6 +420,7 @@ async def get_map_bounces(
         select(Bounce, User, invite_count_subq.label('invite_count'))
         .join(User, Bounce.creator_id == User.id)
         .where(Bounce.status == 'active')
+        .where(Bounce.bounce_time >= bounce_visibility_cutoff(now))
         .where(
             or_(
                 Bounce.is_public == True,
@@ -521,6 +532,7 @@ async def get_invited_bounces(
         .where(BounceInvite.user_id == current_user.id)
         .where(BounceInvite.status != 'declined')
         .where(Bounce.status == 'active')
+        .where(Bounce.bounce_time >= bounce_visibility_cutoff())
         .order_by(Bounce.bounce_time.asc())
     )
 
@@ -594,7 +606,8 @@ async def get_shared_bounces(
         .where(
             Bounce.id.in_(my_bounces),
             Bounce.id.in_(their_bounces),
-            Bounce.status == 'active'
+            Bounce.status == 'active',
+            Bounce.bounce_time >= bounce_visibility_cutoff()
         )
         .order_by(Bounce.bounce_time.asc())
     )
@@ -1216,7 +1229,8 @@ async def get_nearby_bounces(
         .where(
             Bounce.is_public == True,
             Bounce.is_now == True,
-            Bounce.status == 'active'
+            Bounce.status == 'active',
+            Bounce.bounce_time >= bounce_visibility_cutoff()
         )
     )
     result = await db.execute(stmt)
@@ -1336,6 +1350,9 @@ async def checkin_to_bounce(
         db.add(attendee)
 
     await db.commit()
+
+    from services.venue_forecast import record_arrival
+    record_arrival(current_user.id, bounce_id, method="checkin")
 
     # Broadcast update for previous bounce if user switched
     if previous_bounce_id:
@@ -1701,6 +1718,9 @@ async def update_location(
     location_share.latitude = location.latitude
     location_share.longitude = location.longitude
     await db.commit()
+
+    from services.venue_forecast import scan_geofence_arrivals
+    scan_geofence_arrivals(current_user.id, location.latitude, location.longitude)
 
     # Broadcast to other participants via WebSocket
     participants = await get_bounce_participants(db, bounce_id)

@@ -1,3 +1,13 @@
+import os
+
+# Must run before anything imports numpy: the recsys/matching fits are
+# thousands of tiny (32x32) BLAS solves, and multithreaded BLAS pays a
+# per-call dispatch cost 100-1000x larger than the math itself. Measured
+# on the EM fit loops: 62 ms/row multithreaded vs 0.085 ms single-threaded.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
+           "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,9 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-# Instagram 2FA - uncomment when ready to use
-# from api.routes import instagram_verify
-# from services.instagram_2fa import start_ig_poller, stop_ig_poller
+from api.routes import instagram_verify
+from services.instagram_2fa import start_ig_poller, stop_ig_poller
 from api.dependencies import limiter
 from api.routes import (
     admin,
@@ -30,6 +39,7 @@ from api.routes import (
     suggestions,
     users,
     venue_feed,
+    venue_forecast,
     websocket,
 )
 from api.routes.close_friends import start_silent_push_loop, stop_silent_push_loop
@@ -80,13 +90,13 @@ async def lifespan(app: FastAPI):
 
     # Start silent push loop for background location sharing
     await start_silent_push_loop()
-    # Instagram 2FA poller - uncomment when ready to use
-    # await start_ig_poller()
+    # Instagram verification poller (no-op if IG credentials unset)
+    await start_ig_poller()
 
     logger.info("Application startup complete")
     yield
     # Cleanup
-    # await stop_ig_poller()
+    await stop_ig_poller()
     await stop_silent_push_loop()
     await close_redis()
 
@@ -147,7 +157,8 @@ app.include_router(messages.router)
 app.include_router(suggestions.router)
 app.include_router(images.router)
 app.include_router(matching.router)
-# app.include_router(instagram_verify.router)  # Uncomment when ready to use
+app.include_router(instagram_verify.router)
+app.include_router(venue_forecast.router)
 
 
 @app.get("/")

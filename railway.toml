@@ -1,4 +1,4 @@
-# Railway.toml - Multi-service configuration for BitBasel Backend
+# Railway.toml - Multi-service configuration for D2B Backend
 # This file defines two services: FastAPI backend and C++ media server
 
 [build]

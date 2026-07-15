@@ -1,5 +1,5 @@
 # ============================================================
-# BitBasel Backend - Railway Environment Variables
+# D2B Backend - Railway Environment Variables
 # ============================================================
 # Copy these to Railway Dashboard > Variables > RAW Editor
 # ============================================================
