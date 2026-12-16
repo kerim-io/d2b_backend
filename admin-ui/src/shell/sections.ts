@@ -27,4 +27,17 @@ export const sections: Record<string, Section> = {
   bounces: { path: '/bounces', label: 'Bounces', slots: [{ area: 'full', widget: 'bounces.table' }] },
   places: { path: '/places', label: 'Places', slots: [{ area: 'full', widget: 'places.table' }] },
   featured: { path: '/featured', label: 'Featured', slots: [{ area: 'full', widget: 'featured.manager' }] },
+  ml: {
+    path: '/ml',
+    label: 'ML Console',
+    slots: [
+      // ml.status leads the main column rather than the 'tiles' area: a single
+      // widget in .section-tiles collapses to one ~200px auto-fill track.
+      { area: 'main', widget: 'ml.status' },
+      { area: 'main', widget: 'ml.connections' },
+      { area: 'main', widget: 'ml.venue' },
+      { area: 'main', widget: 'ml.simulator' },
+      { area: 'side', widget: 'ml.pair' },
+    ],
+  },
 };

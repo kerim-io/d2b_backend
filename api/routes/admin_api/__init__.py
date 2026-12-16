@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 
 from api.dependencies import get_admin_user_api
 
-from . import content, social, stats, users
+from . import content, ml, social, stats, users
 
 router = APIRouter(
     prefix="/admin/api",
@@ -22,3 +22,4 @@ router.include_router(stats.router)
 router.include_router(users.router)
 router.include_router(social.router)
 router.include_router(content.router)
+router.include_router(ml.router)

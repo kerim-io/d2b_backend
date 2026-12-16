@@ -1,0 +1,174 @@
+.ml-pair {
+  position: sticky;
+  top: var(--gap-lg);
+  max-height: calc(100vh - var(--top-bar-h) - 2 * var(--gap-lg));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 10px;
+}
+
+.ml-pair-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ml-pair-header .cbx,
+.ml-pair-header .cbx-chosen {
+  width: 120px;
+  flex: 1 1 100px;
+  min-width: 90px;
+}
+
+.ml-pair-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pair-same-note {
+  padding: 8px 2px;
+}
+
+.pair-headline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pair-headline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pair-headline-label {
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pair-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.pair-reasons {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pair-direction {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pair-direction-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+
+.pair-posterior-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pair-p {
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+
+.pair-p b {
+  color: var(--text);
+}
+
+.pair-prior .signed-bar {
+  grid-template-columns: 76px 1fr 48px;
+}
+
+.pair-prior-footer,
+.pair-idea-reason {
+  margin-top: 4px;
+}
+
+.pair-idea-reason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pair-evidence-empty {
+  padding: 4px 0;
+}
+
+.pair-events summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.pair-event-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+
+.pair-connect {
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pair-connect-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pair-connect-empty {
+  padding: 2px 0;
+}
+
+.pair-connect-caveat {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pair-neg {
+  color: var(--danger);
+}
+
+.pair-pos {
+  color: var(--live);
+}

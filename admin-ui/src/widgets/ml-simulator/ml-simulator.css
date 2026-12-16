@@ -1,0 +1,205 @@
+.ml-simulator {
+  margin-bottom: var(--gap-lg);
+}
+
+.sim-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-lg);
+}
+
+.sim-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--gap);
+}
+
+.sim-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: var(--gap);
+}
+
+.sim-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.sim-chip-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+
+.sim-chip-x {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: var(--fs-base);
+  line-height: 1;
+}
+
+.sim-chip-x:hover {
+  color: var(--danger);
+}
+
+.sim-view-toggle {
+  display: inline-flex;
+}
+
+.sim-view-toggle .btn {
+  border-radius: 0;
+}
+
+.sim-view-toggle .btn:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+
+.sim-view-toggle .btn:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  margin-left: -1px;
+}
+
+.sim-view-toggle .btn.is-on {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.sim-venue-caveat {
+  margin-bottom: var(--gap);
+}
+
+/* --- Heatmap ---------------------------------------------------------------- */
+.heatmap-scroll {
+  overflow-x: auto;
+}
+
+.heatmap {
+  display: grid;
+  gap: 2px; /* surface gap between fills */
+  min-width: min-content;
+}
+
+.heatmap-corner {
+  min-width: 80px;
+}
+
+.heatmap-col-head,
+.heatmap-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.heatmap-col-head {
+  justify-content: center;
+}
+
+.heatmap-row-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+
+.heatmap-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  border: none;
+  border-radius: 3px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  background: var(--surface-2);
+}
+
+.heatmap-cell:hover {
+  outline: 1px solid var(--accent);
+}
+
+.heatmap-cell.is-diag {
+  color: var(--muted);
+  cursor: default;
+  background: transparent;
+  border: 1px dashed var(--border);
+}
+
+.heatmap-follow-mark {
+  position: absolute;
+  top: 1px;
+  right: 3px;
+  font-size: 9px;
+  opacity: 0.8;
+}
+
+/* --- Venue affinity strip -------------------------------------------------------- */
+.sim-venue-title {
+  margin: 0 0 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.sim-venue-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: var(--gap);
+}
+
+.sim-venue-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sim-venue-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sim-venue-card-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-venue-score {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+
+.sim-venue-reasons {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}

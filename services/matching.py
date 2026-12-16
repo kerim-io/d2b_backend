@@ -63,6 +63,24 @@ is stored on the model (evidence_table, cal_weights, cal_b) and
 pair_posterior reads it; thin data (fewer than 30 feature-bearing
 evidenced pairs) or any calibration failure leaves the hand-tuned
 constants in force.
+
+Encounter extension (flag USE_ENCOUNTER_MODEL): pair_posterior's p is
+P(follow | the pair meets) — "who is this user most likely to CONNECT with"
+also needs the missing factor P(meet). Each fit trains
+services.em.encounter on a time split of the same raw check-in intervals
+(features strictly pre-split, labels = co-presence within the last
+ENCOUNTER_HORIZON_DAYS) and stores it as m.encounter (None on thin data or
+failure — no estimate is then served). connect_probability composes the
+channels per direction:
+
+    p_connect = 1 - (1 - p_meet * p_follow_given_meet) * (1 - p_remote)
+
+where the remote-follow channel is the affinity-ratio approximation
+rho_remote * p_ij / rho — constant-hazard rescaled from the history window
+it was measured over to the requested horizon, then capped at 0.5 — as
+documented on connect_probability; rho (P(follow | co-presence)) and
+rho_remote (per ordered-pair remote-follow base rate over the history
+window) are measured each fit and stored on the model.
 """
 
 import asyncio
@@ -87,6 +105,13 @@ from db.models import (
     Follow,
     Place,
     UserAgentProfile,
+)
+from services.em.encounter import (
+    MASS_HALF_LIFE_DAYS,
+    build_training_set as build_encounter_training_set,
+    encounter_features,
+    encounter_probability,
+    fit_encounter,
 )
 from services.em.matching_em import calibrate_matching
 
@@ -115,8 +140,20 @@ MAG_VAR_SCALE = 4.0            # how strongly magnetism uncertainty widens the p
 
 W_TASTE, W_GRAPH, W_KAPPA, W_MAG = 0.8, 0.6, 0.5, 0.4
 IDEA_BOOST = 0.3
+UNCERTAIN_SD = 0.85            # posterior sd above this flags a mostly-prior pair
 
 USE_EM_CALIBRATION = True
+
+# Encounter model: P(pair co-present within the horizon), time-split
+# supervised on the same co-presence ground truth this module computes.
+USE_ENCOUNTER_MODEL = True
+ENCOUNTER_HORIZON_DAYS = 30
+
+# Tie strengths — mirror services.recommendations (kept local to avoid a
+# module-level import of the recsys engine).
+TIE_ONE_WAY = 0.35
+TIE_MUTUAL = 1.0
+TIE_CLOSE_FRIEND = 1.5
 
 HISTORY_WINDOW_DAYS = 180
 MAX_HISTORY_ROWS = 30000
@@ -206,6 +243,16 @@ class MatchingModel:
         self.evidence_table: Optional[dict] = None
         self.cal_weights: Optional[tuple] = None
         self.cal_b: Optional[float] = None
+        # encounter model (services.em.encounter); None -> no P(meet) served
+        self.encounter: Optional[dict] = None
+        self.encounter_horizon_days: int = ENCOUNTER_HORIZON_DAYS
+        # user -> {place_id: recency-decayed check-in mass as of the fit} —
+        # the serving-time counterpart of the encounter training mass
+        self.checkin_mass: dict[int, dict[str, float]] = {}
+        # base rates measured each fit: rho = P(follow | co-presence),
+        # rho_remote = per ordered-pair remote-follow rate over the window
+        self.rho: float = 0.10
+        self.rho_remote: float = 0.0
         # digest inputs for the profile agent
         self.copresence_partners: dict[int, dict[int, int]] = defaultdict(dict)
 
@@ -261,6 +308,91 @@ async def _load_raw(db: AsyncSession) -> dict:
     }
 
 
+def _presplit_graph_embeddings(intervals_by_user: dict, follow_ts: dict,
+                               split_ts: float):
+    """NetMF embeddings of the social graph AS OF `split_ts`, for the
+    encounter model's training features. The full-window recsys embeddings
+    absorb label-window follows and co-attendance — reading them in training
+    would encode the label into the graph_sim feature — so the pre-split
+    graph is rebuilt from what is knowable at the split: follow edges whose
+    timestamp is <= split_ts (TIE_MUTUAL when both directions are pre-split,
+    else TIE_ONE_WAY; no close-friend upgrade — acceptance has no timestamp
+    in the schema, so NOW-status would leak) plus co-attendance edges from
+    pre-split check-ins (same weight and <= 30-visitor gate as
+    services.recommendations). Returns (user_id -> row index, embeddings) or
+    ({}, None) when fewer than two users are known pre-split. numpy and the
+    recsys factorization are imported locally — only the encounter fit
+    needs them."""
+    import numpy as np
+    from services.recommendations import (
+        CO_ATTEND_WEIGHT, GRAPH_DIM, _netmf_embeddings,
+    )
+
+    visitors_by_place: dict[str, set] = defaultdict(set)
+    users: set[int] = set()
+    for u, ivs in intervals_by_user.items():
+        for (p, s, _e) in ivs:
+            if s < split_ts:
+                users.add(u)
+                visitors_by_place[p].add(u)
+    for (f, g), t in follow_ts.items():
+        if t <= split_ts:
+            users.add(f)
+            users.add(g)
+    if len(users) < 2:
+        return {}, None
+    index = {u: k for k, u in enumerate(sorted(users))}
+    A = np.zeros((len(index), len(index)))
+    for (f, g), t in follow_ts.items():
+        if t > split_ts:
+            continue
+        t_back = follow_ts.get((g, f))
+        s = TIE_MUTUAL if (t_back is not None and t_back <= split_ts) else TIE_ONE_WAY
+        fi, gi = index[f], index[g]
+        A[fi, gi] = max(A[fi, gi], s)
+        A[gi, fi] = max(A[gi, fi], s)
+    for visitors in visitors_by_place.values():
+        if 1 < len(visitors) <= 30:
+            idx = sorted(index[u] for u in visitors)
+            for a in range(len(idx)):
+                for b in range(a + 1, len(idx)):
+                    A[idx[a], idx[b]] += CO_ATTEND_WEIGHT
+                    A[idx[b], idx[a]] += CO_ATTEND_WEIGHT
+    return index, _netmf_embeddings(A, GRAPH_DIM)
+
+
+def _presplit_centroids(intervals_by_user: dict, split_ts: float, recsys) -> dict:
+    """Recency-decayed (as of `split_ts`, half-life MASS_HALF_LIFE_DAYS)
+    mean venue coordinates per user over pre-split check-ins — the
+    as-of-split stand-in for the recsys location modes, which are fit on
+    the full window and would leak label-window activity into training.
+    Venue coordinates come from the recsys venue metadata; venues without
+    coordinates are skipped, and users with no located pre-split check-in
+    get no entry (mode distance then falls back to its default)."""
+    if recsys is None:
+        return {}
+    out: dict[int, tuple] = {}
+    for u, ivs in intervals_by_user.items():
+        wlat = wlng = wtot = 0.0
+        for (p, s, _e) in ivs:
+            if s >= split_ts:
+                continue
+            vi = recsys.venue_index.get(p)
+            if vi is None:
+                continue
+            meta = recsys.venue_meta[vi]
+            lat, lng = meta.get("lat"), meta.get("lng")
+            if lat is None or lng is None:
+                continue
+            w = 0.5 ** ((split_ts - s) / (MASS_HALF_LIFE_DAYS * 86400.0))
+            wlat += w * lat
+            wlng += w * lng
+            wtot += w
+        if wtot > 0.0:
+            out[u] = (wlat / wtot, wlng / wtot)
+    return out
+
+
 def _fit(raw: dict, recsys=None) -> MatchingModel:
     """CPU-bound fit. `recsys` is the RecommendationModel (taste + graph
     embeddings feed the prior); tolerated as None."""
@@ -288,6 +420,18 @@ def _fit(raw: dict, recsys=None) -> MatchingModel:
         intervals_by_user[user_id].append((place_id, s, e))
         intervals_by_place[place_id].append((user_id, s, e))
 
+    # Serving-time check-in mass per (user, venue): decayed as of `now`,
+    # check-in weight 1.0, half-life MASS_HALF_LIFE_DAYS — the SAME
+    # construction build_encounter_training_set applies pre-split, so the
+    # serving candidate gate and feature scale match training.
+    # (recsys.R_sparse must NOT be used here: it mixes bounce/feed/view
+    # signals and the all-time floor, which the model was never trained on.)
+    for user_id, ivs in intervals_by_user.items():
+        mass: dict[str, float] = defaultdict(float)
+        for (p, s, _e) in ivs:
+            mass[p] += 0.5 ** ((now_ts - s) / (MASS_HALF_LIFE_DAYS * 86400.0))
+        m.checkin_mass[user_id] = dict(mass)
+
     # ---- follows: classify at-venue vs elsewhere; reciprocity; close friends ----
     follow_ts: dict[tuple, float] = {}
     close_pairs: set = set()
@@ -310,8 +454,12 @@ def _fit(raw: dict, recsys=None) -> MatchingModel:
                 return True
         return False
 
+    window_start_ts = now_ts - HISTORY_WINDOW_DAYS * 86400.0
+    n_remote_follows = 0
     for (f, g), t in follow_ts.items():
         etype = "follow_at_venue" if _at_same_venue(f, g, t) else "follow_elsewhere"
+        if etype == "follow_elsewhere" and t >= window_start_ts:
+            n_remote_follows += 1
         m.evidence[(f, g)].append((etype, t))
         # fast reciprocation is mutual evidence
         t_back = follow_ts.get((g, f))
@@ -448,6 +596,91 @@ def _fit(raw: dict, recsys=None) -> MatchingModel:
     sigma_bar = math.sqrt(PRIOR_VAR)
     # uninformed pair: features ~ 0, so mu0 = b; want P(A > tau) = rho
     m.b = TAU + sigma_bar * _phi_inv(rho)
+
+    # base rates for connect_probability's remote channel: rho above, plus
+    # the per ordered-pair remote-follow rate over the history window
+    m.rho = rho
+    active_users = set(intervals_by_user) | {u for pair in follow_ts for u in pair}
+    n_active = len(active_users)
+    m.rho_remote = (
+        n_remote_follows / (n_active * (n_active - 1)) if n_active >= 2 else 0.0
+    )
+
+    # ---- encounter model: P(meet within horizon), time-split supervised ----
+    if USE_ENCOUNTER_MODEL:
+        try:
+            t_enc = time.perf_counter()
+            split_ts = now_ts - ENCOUNTER_HORIZON_DAYS * 86400.0
+
+            def _tie_asof_split(i: int, j: int) -> float:
+                # No close-friend upgrade: close_pairs is NOW-status (the
+                # schema has no acceptance timestamp), so a friendship
+                # accepted during the label window would upgrade exactly
+                # the label-positive rows. Pre-split mutuals stay
+                # TIE_MUTUAL; serving caps its tie the same way
+                # (_live_pair_context).
+                t_ij, t_ji = follow_ts.get((i, j)), follow_ts.get((j, i))
+                fw = t_ij is not None and t_ij <= split_ts
+                bw = t_ji is not None and t_ji <= split_ts
+                if fw and bw:
+                    return TIE_MUTUAL
+                if fw or bw:
+                    return TIE_ONE_WAY
+                return 0.0
+
+            ties_asof: dict[int, dict[int, float]] = defaultdict(dict)
+            for (f, g), t in follow_ts.items():
+                if t <= split_ts:
+                    ties_asof[f][g] = 1.0
+
+            # Pre-split reconstructions for the leak-prone features: the
+            # full-window recsys embeddings and location modes absorb
+            # label-window follows, co-attendance and check-ins, so
+            # training must never read them (the pair_feature_fn contract
+            # in services.em.encounter).
+            pre_index, pre_G = _presplit_graph_embeddings(
+                intervals_by_user, follow_ts, split_ts)
+            pre_centroids = _presplit_centroids(
+                intervals_by_user, split_ts, recsys)
+
+            def _pre_graph_sim(i: int, j: int) -> float:
+                ui, uj = pre_index.get(i), pre_index.get(j)
+                if pre_G is None or ui is None or uj is None:
+                    return 0.0
+                gi, gj = pre_G[ui], pre_G[uj]
+                ni, nj = float(gi @ gi) ** 0.5, float(gj @ gj) ** 0.5
+                if ni <= 1e-9 or nj <= 1e-9:
+                    return 0.0
+                return float(gi @ gj / (ni * nj))
+
+            def _encounter_pair_fn(i, j, shared_mass, copre):
+                # Every feature is as of the split: check-in mass and
+                # co-presence history are pre-clipped inside
+                # build_encounter_training_set; ties, graph similarity and
+                # mode distance come from the pre-split reconstructions
+                # above.
+                d = None
+                oi, oj = pre_centroids.get(i), pre_centroids.get(j)
+                if oi is not None and oj is not None:
+                    d = _haversine_m(oi[0], oi[1], oj[0], oj[1])
+                return encounter_features(shared_mass, d, _tie_asof_split(i, j),
+                                          _pre_graph_sim(i, j), copre)
+
+            feats, labels = build_encounter_training_set(
+                raw["checkins"], split_ts, _encounter_pair_fn,
+                horizon_days=ENCOUNTER_HORIZON_DAYS,
+                ties=dict(ties_asof) or None,
+            )
+            m.encounter = fit_encounter(feats, labels)
+            m.encounter_horizon_days = ENCOUNTER_HORIZON_DAYS
+            logger.info(
+                f"Encounter fit: {len(feats)} candidate pairs -> "
+                f"{'model' if m.encounter else 'no model (thin data)'} "
+                f"in {time.perf_counter() - t_enc:.2f}s"
+            )
+        except Exception as e:
+            m.encounter = None
+            logger.warning(f"Encounter model fit failed; no P(meet) served: {e}")
 
     # ---- EM calibration of the evidence table + prior ----
     if USE_EM_CALIBRATION:
@@ -623,6 +856,151 @@ def _reasons(m: MatchingModel, i: int, j: int, a: dict, b: dict) -> list[str]:
     return reasons[:2]
 
 
+# ---------------- encounter / connection probability ----------------
+
+def _live_pair_context(m: MatchingModel, recsys, i: int, j: int):
+    """(shared_venue_mass, mode_distance_m, tie_strength) from live model
+    state — the serving-time counterparts of the training-set features,
+    built the same way the training set builds them. Shared mass comes from
+    this model's check-in-only decayed mass (NOT recsys.R_sparse, whose
+    bounce/feed/view signals and all-time floor the encounter model was
+    never trained on — reading it would pass off-candidate pairs through
+    the gate and shift the feature scale). The tie is capped at TIE_MUTUAL
+    because training ties never carry the close-friend upgrade (no
+    acceptance timestamp exists to reconstruct it as-of-split). `recsys`
+    supplies ties and location modes (tolerated as None: mode distance then
+    unknown)."""
+    wi = m.checkin_mass.get(i) or {}
+    wj = m.checkin_mass.get(j) or {}
+    shared_mass = (
+        sum(min(wi[v], wj[v]) for v in wi.keys() & wj.keys())
+        if wi and wj else 0.0
+    )
+    mode_d = None
+    tie = 0.0
+    if recsys is not None:
+        tie = max(recsys.ties.get(i, {}).get(j, 0.0),
+                  recsys.ties.get(j, {}).get(i, 0.0))
+        oi, oj = recsys.centroids.get(i), recsys.centroids.get(j)
+        if oi is not None and oj is not None:
+            mode_d = _haversine_m(oi[0], oi[1], oj[0], oj[1])
+    if tie <= 0.0:
+        fw = j in m.following.get(i, set())
+        bw = i in m.following.get(j, set())
+        if fw and bw:
+            tie = TIE_MUTUAL
+        elif fw or bw:
+            tie = TIE_ONE_WAY
+    return shared_mass, mode_d, min(tie, TIE_MUTUAL)
+
+
+def encounter_probability_for_pair(m: MatchingModel, recsys, i: int, j: int) -> Optional[float]:
+    """P(i and j are co-present >= 15 min within the fitted horizon), scored
+    from live model state (this model's check-in mass, co-presence history
+    and graph embeddings; recsys ties and location modes).
+
+    Returns None — an honest "no estimate" — when the encounter model is
+    absent OR the pair is off-candidate (no shared venue mass, no tie, no
+    co-presence history): the model was trained only on candidate pairs and
+    its probability is conditioned on that selection (see
+    services.em.encounter's docstring), so off-candidate pairs must not be
+    scored with it."""
+    enc = getattr(m, "encounter", None)
+    if enc is None or i == j:
+        return None
+    shared_mass, mode_d, tie = _live_pair_context(m, recsys, i, j)
+    copre = m.copresence_partners.get(i, {}).get(j, 0)
+    if shared_mass <= 0.0 and tie <= 0.0 and copre <= 0:
+        return None
+    graph = _embedding_sims(m, i, j)[1]
+    f = encounter_features(shared_mass, mode_d, tie, graph, copre)
+    return encounter_probability(enc, f)
+
+
+def connect_probability(m: MatchingModel, recsys, i: int, j: int,
+                        horizon_days: int = 30) -> Optional[dict]:
+    """P(i connects with j within `horizon_days`), decomposed by channel.
+
+    Keys of the returned dict:
+      p_meet                — encounter-model P(co-presence within the
+                              horizon); constant-hazard rescaled when
+                              horizon_days differs from the fitted horizon:
+                              p_h = 1 - (1 - p_fit)^(h / fit_horizon).
+      p_follow_given_meet   — the existing pair_posterior tail p(i->j), read
+                              as P(follow | meet): its dominant evidence and
+                              its intercept calibration are co-presence-
+                              conditioned.
+      p_remote              — the remote-follow channel, an AFFINITY-RATIO
+                              APPROXIMATION: rho_remote * (p_ij / rho) is
+                              the pair's remote-follow probability over the
+                              HISTORY_WINDOW_DAYS window rho_remote was
+                              measured on; it is constant-hazard rescaled
+                              to `horizon_days` (the same convention as
+                              p_meet) and capped at 0.5. rho_remote is the
+                              observed per ordered-pair remote-follow base
+                              rate over the history window and rho the
+                              co-presence follow base rate, both measured in
+                              _fit; the pair's affinity lift over the
+                              co-presence channel (p_ij / rho) is assumed to
+                              transfer multiplicatively to the remote
+                              channel. Crude, but honest about which channel
+                              — and which timescale — the evidence actually
+                              measured, and it never exceeds 0.5.
+      p_connect_directed    — 1 - (1 - p_meet * p_follow_given_meet)
+                                  * (1 - p_remote), for direction i -> j.
+      p_connect_mutual_lower_bound — product of the two directed p_connect
+                              values (the same independence approximation as
+                              match_pair; a lower bound because the directed
+                              events are positively correlated).
+      already_connected     — True when i already follows j: the follow
+                              channel has already fired, so the directed
+                              numbers describe an accomplished connection,
+                              not a prospective one. Callers answering "who
+                              is this user most likely to connect with"
+                              should exclude or de-rank such pairs (as
+                              rank_people does).
+
+    Returns None (no estimate) when the encounter model is unavailable or
+    the pair is off-candidate for it."""
+    p_meet = encounter_probability_for_pair(m, recsys, i, j)
+    if p_meet is None:
+        return None
+    fit_h = float(getattr(m, "encounter_horizon_days", ENCOUNTER_HORIZON_DAYS)
+                  or ENCOUNTER_HORIZON_DAYS)
+    if float(horizon_days) != fit_h:
+        p_meet = 1.0 - (1.0 - p_meet) ** (float(horizon_days) / fit_h)
+
+    now_ts = time.time()
+    a = pair_posterior(m, i, j, now_ts)
+    b = pair_posterior(m, j, i, now_ts)
+    rho = max(float(getattr(m, "rho", 0.10) or 0.10), 1e-6)
+    rho_remote = max(float(getattr(m, "rho_remote", 0.0) or 0.0), 0.0)
+
+    def _remote(p_dir: float) -> float:
+        # rho_remote is a per ordered-pair rate over HISTORY_WINDOW_DAYS,
+        # so the affinity-ratio estimate lives on that timescale; rescale
+        # it to the requested horizon under the same constant-hazard
+        # assumption as p_meet, then cap. Serving the window-scale number
+        # directly would overstate the channel ~6x at the default 30-day
+        # horizon (~26x at 7 days).
+        p_window = min(max(rho_remote * (p_dir / rho), 0.0), 1.0)
+        p_h = 1.0 - (1.0 - p_window) ** (float(horizon_days) / HISTORY_WINDOW_DAYS)
+        return min(p_h, 0.5)
+
+    p_remote_ij = _remote(a["p"])
+    p_remote_ji = _remote(b["p"])
+    p_dir_ij = 1.0 - (1.0 - p_meet * a["p"]) * (1.0 - p_remote_ij)
+    p_dir_ji = 1.0 - (1.0 - p_meet * b["p"]) * (1.0 - p_remote_ji)
+    return {
+        "p_meet": p_meet,
+        "p_follow_given_meet": a["p"],
+        "p_remote": p_remote_ij,
+        "p_connect_directed": p_dir_ij,
+        "p_connect_mutual_lower_bound": p_dir_ij * p_dir_ji,
+        "already_connected": j in m.following.get(i, set()),
+    }
+
+
 # ---------------- serving ----------------
 
 def rank_people(m: MatchingModel, viewer: int, candidates: list[int]) -> list[dict]:
@@ -637,7 +1015,7 @@ def rank_people(m: MatchingModel, viewer: int, candidates: list[int]) -> list[di
         pair = match_pair(m, viewer, j, now_ts)
         detail = pair.pop("_detail")
         pair["user_id"] = j
-        pair["uncertain"] = detail["i_to_j"]["sd"] > 0.85  # mostly-prior pairs
+        pair["uncertain"] = detail["i_to_j"]["sd"] > UNCERTAIN_SD  # mostly-prior pairs
         out.append(pair)
     out.sort(key=lambda r: r["match_probability"], reverse=True)
     return out

@@ -15,7 +15,12 @@ export type WidgetType =
   | 'checkins.table'
   | 'bounces.table'
   | 'places.table'
-  | 'featured.manager';
+  | 'featured.manager'
+  | 'ml.status'
+  | 'ml.connections'
+  | 'ml.pair'
+  | 'ml.venue'
+  | 'ml.simulator';
 
 export interface WidgetDef {
   title: string;
@@ -68,5 +73,30 @@ export const registry: Record<WidgetType, WidgetDef> = {
     title: 'Featured',
     component: lazy(() => import('../widgets/featured')),
     dataRequirements: { queries: ['featured'], realtime: false },
+  },
+  'ml.status': {
+    title: 'Model Status',
+    component: lazy(() => import('../widgets/ml-status')),
+    dataRequirements: { queries: ['ml'], realtime: false },
+  },
+  'ml.connections': {
+    title: 'Likely Connections',
+    component: lazy(() => import('../widgets/ml-connections')),
+    dataRequirements: { queries: ['ml', 'users'], realtime: false },
+  },
+  'ml.pair': {
+    title: 'Pair Inspector',
+    component: lazy(() => import('../widgets/ml-pair')),
+    dataRequirements: { queries: ['ml', 'users'], realtime: false },
+  },
+  'ml.venue': {
+    title: 'Venue Forecast',
+    component: lazy(() => import('../widgets/ml-venue')),
+    dataRequirements: { queries: ['ml'], realtime: false },
+  },
+  'ml.simulator': {
+    title: 'Venue Simulator',
+    component: lazy(() => import('../widgets/ml-simulator')),
+    dataRequirements: { queries: ['ml', 'users'], realtime: false },
   },
 };

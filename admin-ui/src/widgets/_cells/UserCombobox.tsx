@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { keys } from '../../api/keys';
 import { searchUsers } from '../../api/follows';
 import type { UserSummary } from '../../api/types';
-import { useDebounced } from '../_cells/hooks';
-import './follows.css';
+import { useDebounced } from './hooks';
+import './cells.css';
 
 interface Props {
   placeholder: string;
@@ -12,8 +12,9 @@ interface Props {
   onChange: (user: UserSummary | null) => void;
 }
 
-/** Debounced user-search combobox for the add-follow form. Queries the shared
- *  users/search endpoint via api/follows (not api/users.ts). */
+/** Debounced user-search combobox (lifted from widgets/follows so the ML
+ *  console can reuse it). Queries the shared users/search endpoint via
+ *  api/follows (not api/users.ts). */
 export function UserCombobox({ placeholder, value, onChange }: Props) {
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);

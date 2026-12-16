@@ -1,0 +1,55 @@
+.ml-connections {
+  margin-bottom: var(--gap-lg);
+}
+
+.connections-note {
+  padding: 2px 2px 8px;
+}
+
+.ml-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ml-insight {
+  margin-bottom: var(--gap);
+}
+
+.ml-insight-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ml-insight-block h4 {
+  margin: 0 0 4px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.ml-insight-block p {
+  margin: 2px 0;
+}
+
+.ml-insight-ideas {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+}
+
+.ml-insight-idea {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--fs-sm);
+}

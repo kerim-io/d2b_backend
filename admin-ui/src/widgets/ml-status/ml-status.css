@@ -1,0 +1,19 @@
+.ml-status {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: var(--gap-lg);
+}
+
+.ml-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--gap-lg);
+}
+
+.ml-pos {
+  color: var(--live);
+}
+
+.ml-neg {
+  color: var(--danger);
+}

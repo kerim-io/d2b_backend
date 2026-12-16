@@ -59,4 +59,20 @@ export const keys = {
     list: () => ['featured', 'list', 'all'] as const,
     placeSearch: (q: string) => ['featured', 'place-search', q] as const,
   },
+
+  ml: {
+    all: ['ml'] as const,
+    status: () => ['ml', 'status'] as const,
+    connections: (
+      userId: number,
+      params: { limit: number; offset: number; sort: string; excludeFollowed: boolean },
+    ) => ['ml', 'connections', userId, params] as const,
+    pair: (a: number, b: number) => ['ml', 'pair', a, b] as const,
+    insights: (userId: number) => ['ml', 'insights', userId] as const,
+    venueSearch: (q: string) => ['ml', 'venue-search', q] as const,
+    venueForecast: (placeId: string, params: { hoursBack: number; hoursAhead: number }) =>
+      ['ml', 'venue-forecast', placeId, params] as const,
+    simulate: (userIds: number[], placeId: string | null) =>
+      ['ml', 'simulate', [...userIds].sort((a, b) => a - b).join(','), placeId] as const,
+  },
 } as const;

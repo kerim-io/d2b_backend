@@ -51,6 +51,13 @@ flag-guarded and falls back to its pre-EM counterpart on thin data or error):
 6. SERVING — candidates = top-K by MF dot product (brute-force argpartition;
    the FAISS/ANN slot once the venue count justifies it) ∪ network venues ∪
    popular, then ranked. Every suggestion carries human-readable reasons.
+
+Side model (flag USE_VISIT_PROPENSITY): a Gamma-Poisson empirical-Bayes
+visit-propensity model (services.em.visit_propensity) is fit from the same
+timestamped check-in rows on every rebuild and stored as m.propensity;
+visit_probability_for answers "will this user be at this venue during
+[t0, t1)?", tilting cold (user, venue) pairs by the user's MF-score rank
+percentile. Thin data or failure leaves it None — no estimate is served.
 """
 
 import asyncio
@@ -85,6 +92,7 @@ from services.em.laplace import (
 from services.em.location_gmm import fit_location_modes, primary_origin
 from services.em.moe_ranker import fit_moe_logistic, moe_score
 from services.em.signal_weights import learn_signal_weights
+from services.em.visit_propensity import fit_propensity, visit_probability
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +103,9 @@ USE_LOCATION_MODES = True
 USE_EXPOMF = True
 USE_MOE_RANKER = True
 USE_LAPLACE_RANKER = True
+# Gamma-Poisson visit propensity (services.em.visit_propensity): per
+# (user, venue, window) P(>= 1 visit), fit from the same check-in rows.
+USE_VISIT_PROPENSITY = True
 
 RANKER_L2 = 1e-3            # shared by the MAP fit and its Laplace Hessian
 UNCERTAIN_LOGIT_STD = 1.0   # score_std above this flags a suggestion 'uncertain'
@@ -160,8 +171,10 @@ MAX_SUGGESTION_RADIUS_M = 30_000.0
 EXCLUDED_TYPES = {"lodging", "hospital", "doctor", "pharmacy", "gas_station",
                   "car_repair", "atm", "bank", "dentist", "physiotherapist"}
 
-# Ranker features: [mf, graph, category, popularity, social, novelty, distance, network_flow]
-N_FEATURES = 8
+# Ranker features — order must match the _features return vector
+FEATURE_NAMES = ["mf", "graph", "category", "popularity", "social",
+                 "novelty", "distance", "network_flow"]
+N_FEATURES = len(FEATURE_NAMES)
 DEFAULT_RANKER_W = np.array([0.9, 0.8, 0.5, 0.4, 0.9, 0.6, 1.0, 1.1], dtype=np.float64)
 DEFAULT_RANKER_B = -1.0
 MIN_TRAIN_POSITIVES = 50
@@ -276,6 +289,9 @@ class RecommendationModel:
         self.feat_std = np.ones(N_FEATURES)
         self.ranker_learned = False
         self.metrics: Optional[dict] = None
+        self.signal_weights: Optional[dict] = None
+        self.signal_weights_learned: bool = False
+        self.propensity: Optional[dict] = None           # visit-propensity model
         self.n_interactions = 0
         # Joint user+venue random-walk matrix (row-stochastic) for PPR
         self.W_joint: Optional[np.ndarray] = None
@@ -646,6 +662,7 @@ def _features(m: RecommendationModel, uid: int, ui: Optional[int], vi: int,
 
     network_flow = float(ppr[vi]) if ppr is not None and vi < len(ppr) else 0.0
 
+    # Order == FEATURE_NAMES
     return np.array([mf, graph, cat, pop, social, novelty, dist, network_flow])
 
 
@@ -764,9 +781,15 @@ def _fit(raw: dict) -> RecommendationModel:
     """Full fit: honest time-split eval on a train-only model, then the
     production model over all interactions."""
     weights = SIGNAL_DEFAULTS
+    weights_learned = False
     if USE_LEARNED_SIGNAL_WEIGHTS:
         try:
-            weights = learn_signal_weights(_signal_observations(raw), SIGNAL_DEFAULTS)
+            weights, sw_diag = learn_signal_weights(
+                _signal_observations(raw), SIGNAL_DEFAULTS, return_diagnostics=True)
+            # The learner returns default-valued weights (a copy) on every
+            # internal fallback — thin data, no anchors, degenerate numerics —
+            # and reports the reason via diagnostics['fallback'].
+            weights_learned = sw_diag["fallback"] is None
         except Exception as e:
             logger.warning(f"Signal-weight EM failed, using default weights: {e}")
     rows, coords = _build_rows(raw, weights)
@@ -799,6 +822,30 @@ def _fit(raw: dict) -> RecommendationModel:
             logger.warning(f"Recsys eval failed: {e}")
 
     m = _fit_core(raw, rows, coords)
+
+    # ---- visit propensity: P(user visits venue in a window) ----
+    if USE_VISIT_PROPENSITY:
+        try:
+            t_prop = time.perf_counter()
+            prop_rows = [(uid, pid, ts)
+                         for uid, pid, ts, _lat, _lng in raw["checkins"]
+                         if pid and ts is not None]
+            if prop_rows:
+                m.propensity = fit_propensity(prop_rows, raw["now"])
+                d = m.propensity["diag"]
+                logger.info(
+                    f"Visit propensity fit: {d['n_pairs']} pairs, "
+                    f"{d['n_venues']} venues in "
+                    f"{time.perf_counter() - t_prop:.2f}s"
+                )
+            else:
+                logger.info("Visit propensity skipped: no timestamped check-ins")
+        except Exception as e:
+            m.propensity = None
+            logger.warning(f"Visit propensity fit failed; no visit forecasts: {e}")
+
+    m.signal_weights = dict(weights)
+    m.signal_weights_learned = weights_learned
     m.metrics = metrics
     if metrics:
         logger.info(f"Recsys eval: {metrics}")
@@ -976,6 +1023,47 @@ def _reasons(m: RecommendationModel, user_id: int, ui: Optional[int], vi: int,
     if not reasons:
         reasons.append("Popular right now")
     return reasons[:2]
+
+
+# ------------------------------------------------------------ visit propensity
+
+
+def _mf_affinity_percentile(m: RecommendationModel, user_id: int,
+                            place_id: str) -> Optional[float]:
+    """Rank percentile in (0, 1) of the user's MF score for this venue among
+    ALL venues' scores for that user. None when either side is unknown or
+    the user has no factors — the propensity model then uses its untilted
+    prior (an honest fallback, no fabricated affinity)."""
+    ui = m.user_index.get(user_id)
+    vi = m.venue_index.get(place_id)
+    if ui is None or vi is None or ui >= m.X.shape[0]:
+        return None
+    xu = m.X[ui]
+    if not xu.any():
+        return None
+    scores = m.Y @ xu
+    if scores.size < 2:
+        return None
+    s = float(scores[vi])
+    rank = float((scores < s).sum()) + 0.5 * float((scores == s).sum())
+    return rank / float(scores.size)
+
+
+def visit_probability_for(m: RecommendationModel, user_id: int, place_id: str,
+                          t0: datetime, t1: datetime) -> Optional[float]:
+    """P(user makes >= 1 visit to place_id during [t0, t1)) from the fitted
+    Gamma-Poisson propensity model. Warm (user, venue) pairs use their
+    posterior; cold pairs get the venue prior tilted by the MF-percentile
+    affinity multiplier from the fitted factors. Returns None (no estimate)
+    when the propensity model is unavailable."""
+    prop = getattr(m, "propensity", None)
+    if prop is None:
+        return None
+    affinity = None
+    if (user_id, place_id) not in prop["per_pair"]:
+        affinity = _mf_affinity_percentile(m, user_id, place_id)
+    return visit_probability(prop, user_id, place_id, t0, t1,
+                             affinity_percentile=affinity)
 
 
 # ---------------------------------------------------------------- event log

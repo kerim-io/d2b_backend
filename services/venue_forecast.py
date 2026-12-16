@@ -18,11 +18,14 @@ Probabilistic model (closed-form Bayesian, updated live as people arrive):
    minutes_late past it without arriving, p *= exp(-minutes_late /
    LATE_DECAY_MINUTES). Arrived users stay at 1.0.
 
-3. VENUE AGGREGATE — over the venue's bounces in [now - 3h, now + 24h],
-   users appearing in several bounces are deduped at their max p. Headcount
-   is Poisson-binomial: expected = sum(p_i), variance = sum(p_i * (1 - p_i)),
-   ~90% interval expected +/- 1.64 * sqrt(variance), floored at the number of
-   confirmed arrivals.
+3. VENUE AGGREGATE — over the venue's bounces in [now - 3h, now + 24h]
+   (or an explicit [window_start, window_end] override), users appearing in
+   several bounces are deduped at their max p. Headcount is Poisson-binomial:
+   expected = sum(p_i), variance = sum(p_i * (1 - p_i)), ~90% interval
+   expected +/- 1.64 * sqrt(variance), floored at the number of confirmed
+   arrivals. ``include_people=True`` additionally returns the per-user
+   breakdown behind the aggregate (deduped arrival probability, status,
+   bounce ids, follow-through posterior) for admin introspection.
 
 4. TIMELINE — cumulative expected arrivals in 30-min buckets. Each unarrived
    invitee's mass is spread around their bounce_time with a fixed offset
@@ -136,13 +139,30 @@ def _ensure_aware(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-def forecast_venue(venue: dict, bounces: list, invitees: list, now: datetime) -> dict:
+def _resolve_window(now: datetime, window_start: Optional[datetime] = None,
+                    window_end: Optional[datetime] = None) -> tuple:
+    """Forecast window bounds: explicit datetimes when given (naive -> UTC),
+    otherwise the default [now - lookback, now + lookahead]."""
+    start = (_ensure_aware(window_start) if window_start
+             else now - timedelta(hours=FORECAST_LOOKBACK_HOURS))
+    end = (_ensure_aware(window_end) if window_end
+           else now + timedelta(hours=FORECAST_LOOKAHEAD_HOURS))
+    return start, end
+
+
+def forecast_venue(venue: dict, bounces: list, invitees: list, now: datetime,
+                   include_people: bool = False) -> dict:
     """Poisson-binomial attendance forecast for one venue. Pure — no DB.
 
     venue:    {place_id, name, lat, lng}
     bounces:  [{bounce_id, title, bounce_time}]
     invitees: [{user_id, bounce_id, role, n_shown_up, n_committed,
                 arrived_at: datetime|None}]
+
+    ``include_people=True`` adds a "people" key: one row per deduped user
+    (their max-p entry, exactly the aggregate's dedupe) with p, status,
+    all bounce ids they appear in here, and their follow-through posterior.
+    The default output is unchanged.
     """
     now = _ensure_aware(now)
     by_bounce = {b["bounce_id"]: b for b in bounces}
@@ -165,6 +185,9 @@ def forecast_venue(venue: dict, bounces: list, invitees: list, now: datetime) ->
         entries.append({
             "user_id": inv["user_id"], "bounce_id": inv["bounce_id"],
             "p": p, "bounce_time": bt, "arrived_at": arrived_at,
+            "role": inv.get("role", "pending"),
+            "n_shown_up": inv.get("n_shown_up", 0),
+            "n_committed": inv.get("n_committed", 0),
         })
 
     # Per-bounce breakdown (no cross-bounce dedupe: each card is that bounce's own view)
@@ -226,7 +249,7 @@ def forecast_venue(venue: dict, bounces: list, invitees: list, now: datetime) ->
                 "expected_cumulative": round(cum, 3),
             })
 
-    return {
+    result = {
         "place_id": venue.get("place_id"),
         "name": venue.get("name"),
         "lat": venue.get("lat"),
@@ -239,6 +262,32 @@ def forecast_venue(venue: dict, bounces: list, invitees: list, now: datetime) ->
         "bounces": bounce_stats,
         "timeline": timeline,
     }
+
+    if include_people:
+        bounce_ids_of: dict = {}
+        for e in entries:
+            bounce_ids_of.setdefault(e["user_id"], set()).add(e["bounce_id"])
+        people = []
+        for uid, e in best.items():
+            arrived = e["arrived_at"] is not None
+            people.append({
+                "user_id": uid,
+                "p": e["p"],
+                "status": "arrived" if arrived else e["role"],
+                "role": e["role"],
+                "arrived_at": e["arrived_at"].isoformat() if arrived else None,
+                "bounce_ids": sorted(bounce_ids_of.get(uid, ())),
+                "n_shown_up": e["n_shown_up"],
+                "n_committed": e["n_committed"],
+                "follow_through_posterior": follow_through_posterior(
+                    e["n_shown_up"], e["n_committed"]),
+                "minutes_late": None if arrived else round(
+                    max(0.0, (now - e["bounce_time"]).total_seconds() / 60.0), 1),
+            })
+        people.sort(key=lambda row: (-row["p"], row["user_id"]))
+        result["people"] = people
+
+    return result
 
 
 # ---------------------------------------------------------------- DB loaders
@@ -310,21 +359,30 @@ async def _load_follow_through(db: AsyncSession, user_ids: set,
 
 async def load_venue_forecasts(db: AsyncSession, now: Optional[datetime] = None,
                                lat: Optional[float] = None, lng: Optional[float] = None,
-                               radius_m: float = 5000.0) -> list:
+                               radius_m: float = 5000.0,
+                               window_start: Optional[datetime] = None,
+                               window_end: Optional[datetime] = None,
+                               place_id: Optional[str] = None,
+                               include_people: bool = False) -> list:
     """Forecast payloads for every venue with bounces in the window, expected desc.
 
     Aggregates over ALL active bounces at the venue regardless of bounce
-    visibility — the forecast is a how-busy-will-it-be signal, not a feed."""
+    visibility — the forecast is a how-busy-will-it-be signal, not a feed.
+    ``window_start``/``window_end`` override the default [now - 3h, now + 24h]
+    window, ``place_id`` restricts to one venue, and ``include_people``
+    forwards the per-user breakdown; defaults reproduce the public payload
+    exactly."""
     now = now or datetime.now(timezone.utc)
+    start, end = _resolve_window(now, window_start, window_end)
 
-    bounces = (await db.execute(
-        select(Bounce)
-        .where(
-            Bounce.status == 'active',
-            Bounce.bounce_time >= now - timedelta(hours=FORECAST_LOOKBACK_HOURS),
-            Bounce.bounce_time <= now + timedelta(hours=FORECAST_LOOKAHEAD_HOURS),
-        )
-    )).scalars().all()
+    conditions = [
+        Bounce.status == 'active',
+        Bounce.bounce_time >= start,
+        Bounce.bounce_time <= end,
+    ]
+    if place_id is not None:
+        conditions.append(Bounce.place_id == place_id)
+    bounces = (await db.execute(select(Bounce).where(*conditions))).scalars().all()
     if not bounces:
         return []
 
@@ -391,7 +449,8 @@ async def load_venue_forecasts(db: AsyncSession, now: Optional[datetime] = None,
             if haversine_m(lat, lng, venue["lat"], venue["lng"]) > radius_m:
                 continue
         results.append(forecast_venue(venue, v["bounces"],
-                                      invitees_by_key.get(key, []), now))
+                                      invitees_by_key.get(key, []), now,
+                                      include_people=include_people))
     results.sort(key=lambda r: r["expected"], reverse=True)
     return results
 

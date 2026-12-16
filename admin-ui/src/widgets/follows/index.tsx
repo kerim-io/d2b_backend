@@ -5,7 +5,7 @@ import { listFollows, createFollow, deleteFollow } from '../../api/follows';
 import type { FollowRow, UserSummary } from '../../api/types';
 import { DataTable, ConfirmButton, Toolbar, type Column } from '../../lib/ui';
 import { UserCell, Badge, fmtWhen, ErrorNote } from '../_cells/cells';
-import { UserCombobox } from './UserCombobox';
+import { UserCombobox } from '../_cells/UserCombobox';
 import './follows.css';
 
 export default function Widget() {

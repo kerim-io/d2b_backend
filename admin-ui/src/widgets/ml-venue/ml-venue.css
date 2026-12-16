@@ -1,0 +1,48 @@
+.ml-venue {
+  margin-bottom: var(--gap-lg);
+}
+
+.venue-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-lg);
+}
+
+.venue-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--gap);
+}
+
+.venue-window-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.venue-people-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.venue-regulars-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.venue-regulars-head + .ml-caption {
+  margin-top: calc(-1 * var(--gap-lg) + 4px);
+}
+
+.venue-arrived {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
